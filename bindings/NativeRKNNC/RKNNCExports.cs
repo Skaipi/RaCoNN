@@ -13,6 +13,52 @@ public static unsafe class RKNNCExport
     public static int ClusterWeighted(double* data, int* outLabels, int n, int dim, int k, int t, int minPoints, int weighting)
         => ClusterCore(data, outLabels, n, dim, k, t, minPoints, (RKNNC.EdgeWeighting)weighting);
 
+    // t = -1 is unfiltered. With labels, histograms are packed as total, intra, inter,
+    // and outClusters holds (edge count, difference sum) for each dense label ID.
+    [UnmanagedCallersOnly(EntryPoint = "rank_difference_statistics", CallConvs = new[] { typeof(CallConvCdecl) })]
+    public static int RankDifferenceStatistics(double* data, int* labels, long* outHistograms, long* outClusters,
+        int n, int dim, int k, int t, int clusterCount)
+    {
+        if (data == null || outHistograms == null || n < 0 || dim < 0 || k <= 0 || t < -1 ||
+            (long)n * dim > int.MaxValue || clusterCount < 0 || clusterCount > n ||
+            (clusterCount > 0 && (labels == null || outClusters == null)))
+            return -1;
+
+        try
+        {
+            int[]? managedLabels = null;
+            if (labels != null)
+            {
+                managedLabels = new ReadOnlySpan<int>(labels, n).ToArray();
+                foreach (int label in managedLabels)
+                    if ((uint)label >= (uint)clusterCount)
+                        return -1;
+            }
+
+            var stats = RKNNC.RKNNC.GetRankDifferenceStatistics(ReadData(data, n, dim), k, managedLabels,
+                t == -1 ? null : t);
+            int bins = stats.Histogram.Length;
+            stats.Histogram.AsSpan().CopyTo(new Span<long>(outHistograms, bins));
+            if (managedLabels != null)
+            {
+                stats.IntraClusterHistogram.AsSpan().CopyTo(new Span<long>(outHistograms + bins, bins));
+                stats.InterClusterHistogram.AsSpan().CopyTo(new Span<long>(outHistograms + 2L * bins, bins));
+                for (int i = 0; i < clusterCount; i++)
+                {
+                    var totals = stats.PerCluster!.GetValueOrDefault(i);
+                    outClusters[2L * i] = totals.EdgeCount;
+                    outClusters[2L * i + 1] = totals.RankDifferenceSum;
+                }
+            }
+
+            return 0;
+        }
+        catch
+        {
+            return -2;
+        }
+    }
+
     private static int ClusterCore(double* data, int* outLabels, int n, int dim, int k, int t, int minPoints,
         RKNNC.EdgeWeighting weighting)
     {
@@ -25,15 +71,7 @@ public static unsafe class RKNNCExport
 
         try
         {
-            double[][] managedData = new double[n][];
-            for (int i = 0; i < n; i++)
-            {
-                managedData[i] = new double[dim];
-                for (int j = 0; j < dim; j++)
-                    managedData[i][j] = data[i * dim + j];
-            }
-
-            var rknnc = new RKNNC.RKNNC(managedData, k, weighting, t, minPoints);
+            var rknnc = new RKNNC.RKNNC(ReadData(data, n, dim), k, weighting, t, minPoints);
             int[] assignments = rknnc.Cluster();
             for (int i = 0; i < n; i++)
                 outLabels[i] = assignments[i];
@@ -43,5 +81,13 @@ public static unsafe class RKNNCExport
         {
             return -2;
         }
+    }
+
+    private static double[][] ReadData(double* data, int n, int dim)
+    {
+        var managedData = new double[n][];
+        for (int i = 0; i < n; i++)
+            managedData[i] = new ReadOnlySpan<double>(data + i * dim, dim).ToArray();
+        return managedData;
     }
 }

@@ -1,3 +1,3 @@
-from .bindings import RKNNC, cluster
+from .bindings import RKNNC, RankDifferenceStatistics, cluster, rank_difference_statistics
 
-__all__ = ["RKNNC", "cluster"]
+__all__ = ["RKNNC", "RankDifferenceStatistics", "cluster", "rank_difference_statistics"]

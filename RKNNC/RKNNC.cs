@@ -41,4 +41,25 @@ public class RKNNC
     /// Compatibility entry point for <see cref="Cluster"/>.
     /// </summary>
     public int[] GetClusterAssignments() => Cluster();
+
+    /// <summary>
+    /// Counts absolute rank differences over undirected reciprocal k-nearest-neighbor pairs,
+    /// without running clustering. An optional threshold keeps only differences at most that value.
+    /// </summary>
+    /// <param name="data">Input points in row order.</param>
+    /// <param name="k">Number of neighbors to consider, capped at the number of other points.</param>
+    /// <param name="labels">Optional reference label for each point. All label values are treated equally.</param>
+    /// <param name="threshold">Optional inclusive rank-difference cutoff. Null counts all reciprocal pairs.</param>
+    public static RankDifferenceStatistics GetRankDifferenceStatistics(
+        double[][] data, int k, int[]? labels = null, int? threshold = null)
+    {
+        ArgumentNullException.ThrowIfNull(data);
+        if (k <= 0) throw new ArgumentOutOfRangeException(nameof(k));
+        if (threshold < 0) throw new ArgumentOutOfRangeException(nameof(threshold));
+        if (labels != null && labels.Length != data.Length)
+            throw new ArgumentException("Provide one label per data row.", nameof(labels));
+
+        var graphBuilder = new GraphBuilder(new NeighborSearch(data));
+        return graphBuilder.GetRankDifferenceStatistics(k, threshold ?? int.MaxValue, labels);
+    }
 }

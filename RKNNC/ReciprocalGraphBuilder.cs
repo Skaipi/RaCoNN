@@ -17,17 +17,65 @@ internal class GraphBuilder
     internal UndirectedGraph Build(int k, int t, EdgeWeighting weighting = EdgeWeighting.Unit)
     {
         int n = neighborSearch.Count;
-        if (n == 0)
-            return new UndirectedGraph(0, []);
-
-        int neighborCount = Math.Min(k, n - 1);
+        int neighborCount = EffectiveNeighborCount(k);
         var edges = new List<WeightedEdge>(checked(n * neighborCount));
-        var results = neighborSearch.FindNeighbors(neighborCount);
-        var rankByNeighbor = BuildNeighborRanks(results);
-        ConnectRankedNeighbors(results, rankByNeighbor, neighborCount, t, weighting, edges);
+
+        foreach (var (u, v, rankUV, rankVU) in EnumerateReciprocalNeighbors(neighborCount))
+        {
+            int diff = Math.Abs(rankUV - rankVU);
+            if (diff > t)
+                continue;
+
+            // Fraction of stricter (neighborhood size, rank tolerance) graphs retaining this edge.
+            double weight = weighting == EdgeWeighting.RankTaper
+                ? (neighborCount - Math.Max(rankUV, rankVU)) / (double)neighborCount
+                    * (((double)t + 1.0 - diff) / ((double)t + 1.0))
+                : 1.0;
+            edges.Add(new WeightedEdge(u, v, weight));
+        }
 
         return new UndirectedGraph(n, edges.ToArray());
     }
+
+    internal RankDifferenceStatistics GetRankDifferenceStatistics(int k, int t, int[]? labels)
+    {
+        int neighborCount = EffectiveNeighborCount(k);
+        var histogram = new long[neighborCount];
+        var intra = labels == null ? null : new long[neighborCount];
+        var inter = labels == null ? null : new long[neighborCount];
+        var perCluster = labels == null ? null : new Dictionary<int, ClusterRankDifferenceStatistics>();
+        if (labels != null)
+            foreach (int label in labels)
+                perCluster!.TryAdd(label, default);
+
+        foreach (var (u, v, rankUV, rankVU) in EnumerateReciprocalNeighbors(neighborCount))
+        {
+            int diff = Math.Abs(rankUV - rankVU);
+            if (diff > t)
+                continue;
+
+            histogram[diff]++;
+            if (labels == null)
+                continue;
+
+            int label = labels[u];
+            if (label == labels[v])
+            {
+                intra![diff]++;
+                var totals = perCluster![label];
+                perCluster[label] = new ClusterRankDifferenceStatistics(
+                    totals.EdgeCount + 1, totals.RankDifferenceSum + diff);
+            }
+            else
+            {
+                inter![diff]++;
+            }
+        }
+
+        return new RankDifferenceStatistics(histogram, intra, inter, perCluster);
+    }
+
+    private int EffectiveNeighborCount(int k) => Math.Clamp(neighborSearch.Count - 1, 0, k);
 
     private static Dictionary<int, int>[] BuildNeighborRanks(int[][] results)
     {
@@ -45,35 +93,23 @@ internal class GraphBuilder
         return rankByNeighbor;
     }
 
-    private static void ConnectRankedNeighbors(
-        int[][] results, Dictionary<int, int>[] rankByNeighbor, int k, int t,
-        EdgeWeighting weighting, List<WeightedEdge> edges)
+    private IEnumerable<(int Source, int Target, int SourceRank, int TargetRank)> EnumerateReciprocalNeighbors(
+        int neighborCount)
     {
-        int n = results.Length;
-        for (int u = 0; u < n; u++)
+        if (neighborCount == 0)
+            yield break;
+
+        var results = neighborSearch.FindNeighbors(neighborCount);
+        var rankByNeighbor = BuildNeighborRanks(results);
+        for (int u = 0; u < results.Length; u++)
         {
             var uNeighbors = results[u];
             for (int j = 0; j < uNeighbors.Length; j++)
             {
                 int v = uNeighbors[j];
-                if (!rankByNeighbor[v].TryGetValue(u, out int rankVU))
-                    continue;
-
-                var diff = Math.Abs(j - rankVU);
-                if (diff <= t)
-                {
-                    // Store one orientation only; the optimizer materializes the reverse edge.
-                    if (u < v)
-                        continue;
-
-                    // Fraction of stricter (neighborhood size, rank tolerance) graphs
-                    // retaining this edge. Neighbor ranks j and rankVU are zero-based.
-                    double weight = weighting == EdgeWeighting.RankTaper
-                        ? (k - Math.Max(j, rankVU)) / (double)k
-                            * (((double)t + 1.0 - diff) / ((double)t + 1.0))
-                        : 1.0;
-                    edges.Add(new WeightedEdge(u, v, weight));
-                }
+                // Emit only one orientation of each undirected pair, with zero-based ranks.
+                if (v < u && rankByNeighbor[v].TryGetValue(u, out int rankVU))
+                    yield return (u, v, j, rankVU);
             }
         }
     }

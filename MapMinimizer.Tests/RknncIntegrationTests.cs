@@ -99,6 +99,71 @@ public class RknncIntegrationTests
         }
     }
 
+    [TestMethod]
+    public void RankDifferenceStatisticsCountReciprocalPairsAndSplitByReferenceLabel()
+    {
+        double[][] data = [[0.0], [1.0], [3.0], [7.0], [16.0]];
+
+        var stats = RKNNC.RKNNC.GetRankDifferenceStatistics(data, k: 3, labels: [-7, 42, -7, 42, 99]);
+
+        // The last point has only one-way neighbors and contributes no edges.
+        CollectionAssert.AreEqual(new long[] { 3, 2, 1 }, stats.Histogram);
+        CollectionAssert.AreEqual(new long[] { 1, 1, 0 }, stats.IntraClusterHistogram);
+        CollectionAssert.AreEqual(new long[] { 2, 1, 1 }, stats.InterClusterHistogram);
+        Assert.IsNotNull(stats.PerCluster);
+        Assert.AreEqual(new RKNNC.ClusterRankDifferenceStatistics(1, 0), stats.PerCluster[-7]);
+        Assert.AreEqual(new RKNNC.ClusterRankDifferenceStatistics(1, 1), stats.PerCluster[42]);
+        Assert.AreEqual(1.0, stats.PerCluster[42].MeanRankDifference);
+        Assert.AreEqual(0L, stats.PerCluster[99].EdgeCount);
+        Assert.IsNull(stats.PerCluster[99].MeanRankDifference);
+    }
+
+    [TestMethod]
+    public void RankDifferenceStatisticsApplyTheClusteringThresholdInclusively()
+    {
+        double[][] data = [[0.0], [1.0], [3.0], [7.0], [16.0]];
+        var stats = RKNNC.RKNNC.GetRankDifferenceStatistics(data, k: 3, labels: [0, 0, 0, 0, 0], threshold: 1);
+        var graph = GetGraph(new RKNNC.RKNNC(data, k: 3, t: 1));
+
+        CollectionAssert.AreEqual(new long[] { 3, 2, 0 }, stats.Histogram);
+        Assert.AreEqual((long)graph.Edges.Length, stats.Histogram.Sum());
+        Assert.IsNotNull(stats.PerCluster);
+        Assert.AreEqual(new RKNNC.ClusterRankDifferenceStatistics(5, 2), stats.PerCluster[0]);
+        Assert.AreEqual(0.4, stats.PerCluster[0].MeanRankDifference);
+    }
+
+    [TestMethod]
+    public void RankDifferenceStatisticsHandleUnlabeledAndSmallInputs()
+    {
+        var unlabeled = RKNNC.RKNNC.GetRankDifferenceStatistics([[0.0], [1.0]], k: int.MaxValue);
+        CollectionAssert.AreEqual(new long[] { 1 }, unlabeled.Histogram);
+        Assert.IsNull(unlabeled.IntraClusterHistogram);
+        Assert.IsNull(unlabeled.InterClusterHistogram);
+        Assert.IsNull(unlabeled.PerCluster);
+
+        var singleton = RKNNC.RKNNC.GetRankDifferenceStatistics([[0.0]], k: 1, labels: [5]);
+        Assert.AreEqual(0, singleton.Histogram.Length);
+        Assert.IsNotNull(singleton.PerCluster);
+        Assert.AreEqual(0L, singleton.PerCluster[5].EdgeCount);
+
+        var empty = RKNNC.RKNNC.GetRankDifferenceStatistics([], k: 1, labels: []);
+        Assert.AreEqual(0, empty.Histogram.Length);
+        Assert.IsNotNull(empty.PerCluster);
+        Assert.AreEqual(0, empty.PerCluster.Count);
+    }
+
+    [TestMethod]
+    public void RankDifferenceStatisticsValidateArguments()
+    {
+        double[][] data = [[0.0], [1.0]];
+        Assert.ThrowsException<ArgumentOutOfRangeException>(() =>
+            RKNNC.RKNNC.GetRankDifferenceStatistics(data, k: 0));
+        Assert.ThrowsException<ArgumentOutOfRangeException>(() =>
+            RKNNC.RKNNC.GetRankDifferenceStatistics(data, k: 1, threshold: -1));
+        Assert.ThrowsException<ArgumentException>(() =>
+            RKNNC.RKNNC.GetRankDifferenceStatistics(data, k: 1, labels: [0]));
+    }
+
     private static UndirectedGraph GetGraph(RKNNC.RKNNC rknnc)
     {
         FieldInfo? graphField = typeof(RKNNC.RKNNC).GetField("graph", BindingFlags.Instance | BindingFlags.NonPublic);
