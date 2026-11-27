@@ -2,9 +2,12 @@
 ctypes bindings for a C# RKNNC implementation 
 """
 import ctypes as ct
+import operator
 import platform
 import sys
+from dataclasses import dataclass
 from pathlib import Path
+from typing import Optional
 
 import numpy as np
 import numpy.typing as npt
@@ -66,6 +69,21 @@ if _cluster_weighted is not None:
     _cluster_weighted.restype = ct.c_int
     _cluster_weighted.argtypes = lib.cluster.argtypes + [ct.c_int]
 
+_rank_difference_statistics = getattr(lib, "rank_difference_statistics", None)
+if _rank_difference_statistics is not None:
+    _rank_difference_statistics.restype = ct.c_int
+    _rank_difference_statistics.argtypes = [
+        ct.POINTER(ct.c_double),  # data
+        ct.POINTER(ct.c_int),  # optional dense label IDs
+        ct.POINTER(ct.c_int64),  # histograms
+        ct.POINTER(ct.c_int64),  # per-label counts and sums
+        ct.c_int,  # n
+        ct.c_int,  # dim
+        ct.c_int,  # k
+        ct.c_int,  # threshold (-1 means no cutoff)
+        ct.c_int,  # number of distinct labels
+    ]
+
 
 def _cluster_array(x: np.ndarray, k: int, threshold: int, min_pts: int, weighting: str = "unit"):
     n = int(x.shape[0])
@@ -105,6 +123,84 @@ def cluster(data: npt.ArrayLike, k: int, threshold: int = 2, min_pts: int = 2, w
     """Cluster data using unit or rank_taper edge weights."""
     x = _as_2d_d64(data)
     return _cluster_array(x, k, threshold, min_pts, weighting)
+
+
+@dataclass
+class RankDifferenceStatistics:
+    """Rank-difference histograms and optional per-label totals as NumPy arrays."""
+
+    histogram: npt.NDArray[np.int64]
+    intra_cluster_histogram: Optional[npt.NDArray[np.int64]]
+    inter_cluster_histogram: Optional[npt.NDArray[np.int64]]
+    cluster_labels: Optional[np.ndarray]
+    cluster_edge_counts: Optional[npt.NDArray[np.int64]]
+    cluster_rank_difference_sums: Optional[npt.NDArray[np.int64]]
+
+    @property
+    def cluster_mean_rank_differences(self) -> Optional[npt.NDArray[np.float64]]:
+        """Mean absolute rank difference per label, with NaN for labels without edges."""
+        counts = self.cluster_edge_counts
+        if counts is None:
+            return None
+        return np.divide(self.cluster_rank_difference_sums, counts,
+                         out=np.full(counts.shape, np.nan), where=counts != 0)
+
+
+def rank_difference_statistics(
+    data: npt.ArrayLike, k: int, labels: Optional[npt.ArrayLike] = None, threshold: Optional[int] = None
+) -> RankDifferenceStatistics:
+    """Count absolute rank differences without running clustering.
+
+    Bin d counts undirected reciprocal k-nearest-neighbor pairs whose ranks
+    differ by d. There are min(k, max(0, n - 1)) bins. By default all such
+    pairs are counted; a threshold counts only differences <= threshold.
+
+    Supply one reference label per row to split the histogram into equal-
+    and unequal-label pairs. Within-label counts, sums and means follow the
+    order of ``cluster_labels`` (the sorted unique labels). Without labels,
+    all fields except ``histogram`` are None.
+    """
+    x = _as_2d_d64(data)
+    n, dim = x.shape
+    k = operator.index(k)
+    if k <= 0:
+        raise ValueError("k must be positive")
+    bins = min(k, max(0, n - 1))
+    t = -1
+    if threshold is not None:
+        t = operator.index(threshold)
+        if t < 0:
+            raise ValueError("threshold must be non-negative")
+        t = min(t, max(0, bins - 1))
+    if max(n, dim, x.size) > np.iinfo(np.int32).max:
+        raise ValueError("data is too large for the native library")
+
+    cluster_labels = label_ids = cluster_totals = None
+    if labels is not None:
+        y = np.asarray(labels)
+        if y.shape != (n,):
+            raise ValueError("provide one label per data row")
+        cluster_labels, inverse = np.unique(y, return_inverse=True)
+        label_ids = np.ascontiguousarray(inverse, dtype=np.int32)
+        cluster_totals = np.empty((len(cluster_labels), 2), dtype=np.int64)
+
+    if _rank_difference_statistics is None:
+        raise RuntimeError("The native library does not support rank statistics; rebuild or upgrade rknnc")
+
+    histograms = np.empty((1 if labels is None else 3, bins), dtype=np.int64)
+    status = _rank_difference_statistics(
+        x.ctypes.data_as(ct.POINTER(ct.c_double)),
+        label_ids.ctypes.data_as(ct.POINTER(ct.c_int)) if label_ids is not None else None,
+        histograms.ctypes.data_as(ct.POINTER(ct.c_int64)),
+        cluster_totals.ctypes.data_as(ct.POINTER(ct.c_int64)) if cluster_totals is not None else None,
+        n, dim, max(1, bins), t, 0 if cluster_labels is None else len(cluster_labels),
+    )
+    if status < 0:
+        raise RuntimeError("Native rank difference statistics failed")
+    if cluster_totals is None:
+        return RankDifferenceStatistics(histograms[0], None, None, None, None, None)
+    return RankDifferenceStatistics(histograms[0], histograms[1], histograms[2], cluster_labels,
+                                    cluster_totals[:, 0], cluster_totals[:, 1])
 
 
 class RKNNC:
