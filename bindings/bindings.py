@@ -63,11 +63,16 @@ lib.cluster.argtypes = [
     ct.c_int, # min_pts
 ]
 
-# Older native libraries remain usable for unit weights.
+# Older native libraries remain usable for the ranked graph.
 _cluster_weighted = getattr(lib, "cluster_weighted", None)
 if _cluster_weighted is not None:
     _cluster_weighted.restype = ct.c_int
     _cluster_weighted.argtypes = lib.cluster.argtypes + [ct.c_int]
+
+_cluster_with_graph = getattr(lib, "cluster_with_graph", None)
+if _cluster_with_graph is not None:
+    _cluster_with_graph.restype = ct.c_int
+    _cluster_with_graph.argtypes = lib.cluster.argtypes + [ct.c_int, ct.c_int]
 
 _rank_difference_statistics = getattr(lib, "rank_difference_statistics", None)
 if _rank_difference_statistics is not None:
@@ -85,7 +90,10 @@ if _rank_difference_statistics is not None:
     ]
 
 
-def _cluster_array(x: np.ndarray, k: int, threshold: int, min_pts: int, weighting: str = "unit"):
+_GRAPH_TYPES = {"ranked": 0, "knn": 1, "reciprocal_knn": 2}
+
+
+def _cluster_array(x: np.ndarray, k: int, threshold: int, min_pts: int, weighting: str, graph_type: str):
     n = int(x.shape[0])
     dim = int(x.shape[1])
     if k <= 0:
@@ -96,8 +104,8 @@ def _cluster_array(x: np.ndarray, k: int, threshold: int, min_pts: int, weightin
         raise ValueError("min_pts must be positive")
     if weighting not in ("unit", "rank_taper"):
         raise ValueError("weighting must be 'unit' or 'rank_taper'")
-    if weighting == "rank_taper" and _cluster_weighted is None:
-        raise RuntimeError("The native library does not support rank_taper; rebuild or upgrade rknnc")
+    if not isinstance(graph_type, str) or graph_type not in _GRAPH_TYPES:
+        raise ValueError("graph_type must be 'ranked', 'knn', or 'reciprocal_knn'")
 
     result = np.empty(n, dtype=np.int32)
     arguments = (
@@ -109,20 +117,38 @@ def _cluster_array(x: np.ndarray, k: int, threshold: int, min_pts: int, weightin
         threshold,
         min_pts
     )
-    status = (
-        lib.cluster(*arguments)
-        if weighting == "unit"
-        else _cluster_weighted(*arguments, 1)
-    )
+    if _cluster_with_graph is not None:
+        status = _cluster_with_graph(*arguments, int(weighting == "rank_taper"), _GRAPH_TYPES[graph_type])
+    elif graph_type != "ranked":
+        raise RuntimeError("The native library does not support graph selection; rebuild or upgrade rknnc")
+    elif weighting == "unit":
+        status = lib.cluster(*arguments)
+    elif _cluster_weighted is not None:
+        status = _cluster_weighted(*arguments, 1)
+    else:
+        raise RuntimeError("The native library does not support rank_taper; rebuild or upgrade rknnc")
     if status < 0:
         raise RuntimeError("Native cluster failed")
     return result
 
 
-def cluster(data: npt.ArrayLike, k: int, threshold: int = 2, min_pts: int = 2, weighting: str = "unit"):
-    """Cluster data using unit or rank_taper edge weights."""
+def cluster(
+    data: npt.ArrayLike, k: int, threshold: int = 2, min_pts: int = 2, weighting: str = "unit",
+    *, graph_type: str = "ranked",
+):
+    """Cluster data using hierarchical map-equation optimization on an undirected graph.
+
+    ``graph_type="ranked"`` keeps reciprocal neighbors whose rank difference is
+    at most ``threshold`` and uses the chosen ``weighting`` (``"unit"`` or
+    ``"rank_taper"``). ``"knn"`` keeps pairs selected by either endpoint;
+    ``"reciprocal_knn"`` keeps only pairs selected by both endpoints. Both
+    baselines use unit weights and no rank threshold.
+
+    Clusters smaller than ``min_pts`` are labeled -1; set it to 1 to keep all
+    optimizer assignments.
+    """
     x = _as_2d_d64(data)
-    return _cluster_array(x, k, threshold, min_pts, weighting)
+    return _cluster_array(x, k, threshold, min_pts, weighting, graph_type)
 
 
 @dataclass
@@ -204,18 +230,20 @@ def rank_difference_statistics(
 
 
 class RKNNC:
-    """Scikit-learn-style estimator for RKNNC clustering."""
+    """Scikit-learn-style estimator with the same graph options as :func:`cluster`."""
 
-    def __init__(self, k: int, threshold: int = 2, min_pts: int = 2, weighting: str = "unit"):
+    def __init__(self, k: int, threshold: int = 2, min_pts: int = 2, weighting: str = "unit",
+                 *, graph_type: str = "ranked"):
         self.k = k
         self.threshold = threshold
         self.min_pts = min_pts
         self.weighting = weighting
+        self.graph_type = graph_type
 
     def fit(self, X: npt.ArrayLike, y=None):
         """Cluster ``X`` and store the resulting labels on ``labels_``."""
         x = _as_2d_d64(X)
-        self.labels_ = _cluster_array(x, self.k, self.threshold, self.min_pts, self.weighting)
+        self.labels_ = _cluster_array(x, self.k, self.threshold, self.min_pts, self.weighting, self.graph_type)
         self.n_features_in_ = int(x.shape[1])
         return self
 
@@ -230,6 +258,7 @@ class RKNNC:
             "threshold": self.threshold,
             "min_pts": self.min_pts,
             "weighting": self.weighting,
+            "graph_type": self.graph_type,
         }
 
     def set_params(self, **params):

@@ -13,18 +13,28 @@ public class RKNNC
     }
 
     public RKNNC(double[][] data, int k, EdgeWeighting weighting, int t = 2, int minPoints = 20)
+        : this(data, k, NeighborGraphType.Ranked, t, minPoints, weighting)
+    {
+    }
+
+    /// <summary>
+    /// Builds the selected neighbor graph. The rank threshold and edge weighting only affect the ranked graph.
+    /// </summary>
+    public RKNNC(double[][] data, int k, NeighborGraphType graphType, int t = 2, int minPoints = 20,
+        EdgeWeighting weighting = EdgeWeighting.Unit)
     {
         if (data == null) throw new ArgumentNullException(nameof(data));
         if (k <= 0) throw new ArgumentOutOfRangeException(nameof(k));
         if (t < 0) throw new ArgumentOutOfRangeException(nameof(t));
         if (minPoints <= 0) throw new ArgumentOutOfRangeException(nameof(minPoints));
         if (!Enum.IsDefined(weighting)) throw new ArgumentOutOfRangeException(nameof(weighting));
+        if (!Enum.IsDefined(graphType)) throw new ArgumentOutOfRangeException(nameof(graphType));
 
         this.minPoints = minPoints;
 
         var neighborSearch = new NeighborSearch(data);
         var graphBuilder = new GraphBuilder(neighborSearch);
-        graph = graphBuilder.Build(k, t, weighting);
+        graph = graphBuilder.Build(k, graphType, t, weighting);
     }
 
     /// <summary>

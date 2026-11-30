@@ -7,11 +7,16 @@ public static unsafe class RKNNCExport
 {
     [UnmanagedCallersOnly(EntryPoint = "cluster", CallConvs = new[] { typeof(CallConvCdecl) })]
     public static int Cluster(double* data, int* outLabels, int n, int dim, int k, int t, int minPoints)
-        => ClusterCore(data, outLabels, n, dim, k, t, minPoints, RKNNC.EdgeWeighting.Unit);
+        => ClusterCore(data, outLabels, n, dim, k, t, minPoints, RKNNC.EdgeWeighting.Unit, RKNNC.NeighborGraphType.Ranked);
 
     [UnmanagedCallersOnly(EntryPoint = "cluster_weighted", CallConvs = new[] { typeof(CallConvCdecl) })]
     public static int ClusterWeighted(double* data, int* outLabels, int n, int dim, int k, int t, int minPoints, int weighting)
-        => ClusterCore(data, outLabels, n, dim, k, t, minPoints, (RKNNC.EdgeWeighting)weighting);
+        => ClusterCore(data, outLabels, n, dim, k, t, minPoints, (RKNNC.EdgeWeighting)weighting, RKNNC.NeighborGraphType.Ranked);
+
+    [UnmanagedCallersOnly(EntryPoint = "cluster_with_graph", CallConvs = new[] { typeof(CallConvCdecl) })]
+    public static int ClusterWithGraph(double* data, int* outLabels, int n, int dim, int k, int t, int minPoints,
+        int weighting, int graphType)
+        => ClusterCore(data, outLabels, n, dim, k, t, minPoints, (RKNNC.EdgeWeighting)weighting, (RKNNC.NeighborGraphType)graphType);
 
     // t = -1 is unfiltered. With labels, histograms are packed as total, intra, inter,
     // and outClusters holds (edge count, difference sum) for each dense label ID.
@@ -60,18 +65,18 @@ public static unsafe class RKNNCExport
     }
 
     private static int ClusterCore(double* data, int* outLabels, int n, int dim, int k, int t, int minPoints,
-        RKNNC.EdgeWeighting weighting)
+        RKNNC.EdgeWeighting weighting, RKNNC.NeighborGraphType graphType)
     {
         if (data == null || outLabels == null || n < 0 || dim < 0 || k <= 0 || t < 0 || minPoints <= 0)
             return -1;
         if ((long)n * dim > int.MaxValue)
             return -1;
-        if (!Enum.IsDefined(weighting))
+        if (!Enum.IsDefined(weighting) || !Enum.IsDefined(graphType))
             return -1;
 
         try
         {
-            var rknnc = new RKNNC.RKNNC(ReadData(data, n, dim), k, weighting, t, minPoints);
+            var rknnc = new RKNNC.RKNNC(ReadData(data, n, dim), k, graphType, t, minPoints, weighting);
             int[] assignments = rknnc.Cluster();
             for (int i = 0; i < n; i++)
                 outLabels[i] = assignments[i];

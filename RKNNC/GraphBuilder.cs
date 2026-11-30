@@ -3,7 +3,7 @@ using MapMinimizer;
 namespace RKNNC;
 
 /// <summary>
-/// Connects reciprocal neighbors whose ranks differ by at most the threshold.
+/// Builds undirected graphs from nearest-neighbor lists.
 /// </summary>
 internal class GraphBuilder
 {
@@ -14,23 +14,27 @@ internal class GraphBuilder
         this.neighborSearch = neighborSearch;
     }
 
-    internal UndirectedGraph Build(int k, int t, EdgeWeighting weighting = EdgeWeighting.Unit)
+    internal UndirectedGraph Build(int k, NeighborGraphType graphType, int t, EdgeWeighting weighting)
     {
         int n = neighborSearch.Count;
         int neighborCount = EffectiveNeighborCount(k);
         var edges = new List<WeightedEdge>(checked(n * neighborCount));
 
-        foreach (var (u, v, rankUV, rankVU) in EnumerateReciprocalNeighbors(neighborCount))
+        bool includeOneWay = graphType == NeighborGraphType.Knn;
+        foreach (var (u, v, rankUV, rankVU) in EnumerateNeighborPairs(neighborCount, includeOneWay))
         {
-            int diff = Math.Abs(rankUV - rankVU);
-            if (diff > t)
-                continue;
+            double weight = 1.0;
+            if (graphType == NeighborGraphType.Ranked)
+            {
+                int diff = Math.Abs(rankUV - rankVU);
+                if (diff > t)
+                    continue;
 
-            // Fraction of stricter (neighborhood size, rank tolerance) graphs retaining this edge.
-            double weight = weighting == EdgeWeighting.RankTaper
-                ? (neighborCount - Math.Max(rankUV, rankVU)) / (double)neighborCount
-                    * (((double)t + 1.0 - diff) / ((double)t + 1.0))
-                : 1.0;
+                // Fraction of stricter (neighborhood size, rank tolerance) graphs retaining this edge.
+                if (weighting == EdgeWeighting.RankTaper)
+                    weight = (neighborCount - Math.Max(rankUV, rankVU)) / (double)neighborCount
+                        * (((double)t + 1.0 - diff) / ((double)t + 1.0));
+            }
             edges.Add(new WeightedEdge(u, v, weight));
         }
 
@@ -48,7 +52,7 @@ internal class GraphBuilder
             foreach (int label in labels)
                 perCluster!.TryAdd(label, default);
 
-        foreach (var (u, v, rankUV, rankVU) in EnumerateReciprocalNeighbors(neighborCount))
+        foreach (var (u, v, rankUV, rankVU) in EnumerateNeighborPairs(neighborCount, includeOneWay: false))
         {
             int diff = Math.Abs(rankUV - rankVU);
             if (diff > t)
@@ -93,8 +97,8 @@ internal class GraphBuilder
         return rankByNeighbor;
     }
 
-    private IEnumerable<(int Source, int Target, int SourceRank, int TargetRank)> EnumerateReciprocalNeighbors(
-        int neighborCount)
+    private IEnumerable<(int Source, int Target, int SourceRank, int TargetRank)> EnumerateNeighborPairs(
+        int neighborCount, bool includeOneWay)
     {
         if (neighborCount == 0)
             yield break;
@@ -107,9 +111,19 @@ internal class GraphBuilder
             for (int j = 0; j < uNeighbors.Length; j++)
             {
                 int v = uNeighbors[j];
-                // Emit only one orientation of each undirected pair, with zero-based ranks.
-                if (v < u && rankByNeighbor[v].TryGetValue(u, out int rankVU))
-                    yield return (u, v, j, rankVU);
+                if (v == u || (!includeOneWay && v > u))
+                    continue;
+
+                // Emit mutual pairs only once; one-way pairs have no reverse rank.
+                if (rankByNeighbor[v].TryGetValue(u, out int rankVU))
+                {
+                    if (v < u)
+                        yield return (u, v, j, rankVU);
+                }
+                else if (includeOneWay)
+                {
+                    yield return (u, v, j, -1);
+                }
             }
         }
     }
