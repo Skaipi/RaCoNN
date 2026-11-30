@@ -29,9 +29,12 @@ internal sealed class HierarchyTrialRunner
         void RunAndCompare(int trial)
         {
             TrialResult result = RunTrial(baseNetwork, trialSeeds[trial]);
+            double codelength = result.Score.TotalCodelength;
             lock (bestLock)
             {
-                if (best == null || result.Score.TotalCodelength < best.Value.Score.TotalCodelength)
+                // Resolve ties by trial index rather than parallel completion order.
+                if (best == null || codelength < best.Value.Score.TotalCodelength ||
+                    (codelength == best.Value.Score.TotalCodelength && trial < bestTrial))
                 {
                     best = result;
                     bestTrial = trial;

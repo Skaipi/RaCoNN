@@ -40,15 +40,20 @@ public class RKNNC
     /// <summary>
     /// Runs map-equation optimization and labels clusters smaller than minPoints as noise.
     /// </summary>
-    public int[] Cluster()
+    public int[] Cluster() => Cluster(randomSeed: null);
+
+    /// <summary>
+    /// Runs map-equation optimization with an optional fixed seed and applies the minimum cluster size.
+    /// </summary>
+    public int[] Cluster(int? randomSeed)
     {
-        var optimizer = new MapEquationOptimizer();
+        var optimizer = new MapEquationOptimizer(new MapEquationParameters { RandomSeed = randomSeed });
         var assignments = optimizer.Optimize(graph).GetCoarsestAssignments();
         return ClusterFilter.Apply(assignments, minPoints);
     }
 
     /// <summary>
-    /// Compatibility entry point for <see cref="Cluster"/>.
+    /// Compatibility entry point for <see cref="Cluster()"/>.
     /// </summary>
     public int[] GetClusterAssignments() => Cluster();
 

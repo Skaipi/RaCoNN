@@ -18,6 +18,12 @@ public static unsafe class RKNNCExport
         int weighting, int graphType)
         => ClusterCore(data, outLabels, n, dim, k, t, minPoints, (RKNNC.EdgeWeighting)weighting, (RKNNC.NeighborGraphType)graphType);
 
+    [UnmanagedCallersOnly(EntryPoint = "cluster_seeded", CallConvs = new[] { typeof(CallConvCdecl) })]
+    public static int ClusterSeeded(double* data, int* outLabels, int n, int dim, int k, int t, int minPoints,
+        int weighting, int graphType, int randomSeed)
+        => ClusterCore(data, outLabels, n, dim, k, t, minPoints,
+            (RKNNC.EdgeWeighting)weighting, (RKNNC.NeighborGraphType)graphType, randomSeed);
+
     // t = -1 is unfiltered. With labels, histograms are packed as total, intra, inter,
     // and outClusters holds (edge count, difference sum) for each dense label ID.
     [UnmanagedCallersOnly(EntryPoint = "rank_difference_statistics", CallConvs = new[] { typeof(CallConvCdecl) })]
@@ -65,7 +71,7 @@ public static unsafe class RKNNCExport
     }
 
     private static int ClusterCore(double* data, int* outLabels, int n, int dim, int k, int t, int minPoints,
-        RKNNC.EdgeWeighting weighting, RKNNC.NeighborGraphType graphType)
+        RKNNC.EdgeWeighting weighting, RKNNC.NeighborGraphType graphType, int? randomSeed = null)
     {
         if (data == null || outLabels == null || n < 0 || dim < 0 || k <= 0 || t < 0 || minPoints <= 0)
             return -1;
@@ -77,7 +83,7 @@ public static unsafe class RKNNCExport
         try
         {
             var rknnc = new RKNNC.RKNNC(ReadData(data, n, dim), k, graphType, t, minPoints, weighting);
-            int[] assignments = rknnc.Cluster();
+            int[] assignments = rknnc.Cluster(randomSeed);
             for (int i = 0; i < n; i++)
                 outLabels[i] = assignments[i];
             return 0;
