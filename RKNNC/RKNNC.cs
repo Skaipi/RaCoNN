@@ -58,6 +58,27 @@ public class RKNNC
     public int[] GetClusterAssignments() => Cluster();
 
     /// <summary>
+    /// Compares undirected kNN, mutual kNN, and rank-consistent edge counts using one neighbor search,
+    /// without running clustering. Edge weights are ignored.
+    /// </summary>
+    /// <param name="data">Input points in row order.</param>
+    /// <param name="k">Number of neighbors to consider, capped at the number of other points.</param>
+    /// <param name="labels">One reference label per point. All labels, including -1, are treated equally.</param>
+    /// <param name="threshold">Inclusive rank-difference cutoff for the rank-consistent graph.</param>
+    public static GraphEdgeComparison CompareGraphEdges(double[][] data, int k, int[] labels, int threshold = 2)
+    {
+        ArgumentNullException.ThrowIfNull(data);
+        ArgumentNullException.ThrowIfNull(labels);
+        if (k <= 0) throw new ArgumentOutOfRangeException(nameof(k));
+        if (threshold < 0) throw new ArgumentOutOfRangeException(nameof(threshold));
+        if (labels.Length != data.Length)
+            throw new ArgumentException("Provide one label per data row.", nameof(labels));
+
+        var graphBuilder = new GraphBuilder(new NeighborSearch(data));
+        return graphBuilder.CompareGraphEdges(k, threshold, labels);
+    }
+
+    /// <summary>
     /// Counts absolute rank differences over undirected reciprocal k-nearest-neighbor pairs,
     /// without running clustering. An optional threshold keeps only differences at most that value.
     /// </summary>

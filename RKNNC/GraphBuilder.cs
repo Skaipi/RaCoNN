@@ -41,6 +41,24 @@ internal class GraphBuilder
         return new UndirectedGraph(n, edges.ToArray());
     }
 
+    internal GraphEdgeComparison CompareGraphEdges(int k, int t, int[] labels)
+    {
+        ClusterEdgeCounts knn = default, reciprocal = default, ranked = default;
+        foreach (var (u, v, rankUV, rankVU) in EnumerateNeighborPairs(EffectiveNeighborCount(k), includeOneWay: true))
+        {
+            bool sameCluster = labels[u] == labels[v];
+            knn = knn.AddEdge(sameCluster);
+            if (rankVU < 0)
+                continue;
+
+            reciprocal = reciprocal.AddEdge(sameCluster);
+            if (Math.Abs(rankUV - rankVU) <= t)
+                ranked = ranked.AddEdge(sameCluster);
+        }
+
+        return new GraphEdgeComparison(knn, reciprocal, ranked);
+    }
+
     internal RankDifferenceStatistics GetRankDifferenceStatistics(int k, int t, int[]? labels)
     {
         int neighborCount = EffectiveNeighborCount(k);

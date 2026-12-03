@@ -24,6 +24,32 @@ public static unsafe class RKNNCExport
         => ClusterCore(data, outLabels, n, dim, k, t, minPoints,
             (RKNNC.EdgeWeighting)weighting, (RKNNC.NeighborGraphType)graphType, randomSeed);
 
+    // outCounts holds (intra, inter) pairs for kNN, reciprocal kNN, and ranked, in that order.
+    [UnmanagedCallersOnly(EntryPoint = "compare_graph_edges", CallConvs = new[] { typeof(CallConvCdecl) })]
+    public static int CompareGraphEdges(double* data, int* labels, long* outCounts, int n, int dim, int k, int t)
+    {
+        if (outCounts == null || n < 0 || dim < 0 || k <= 0 || t < 0 ||
+            (n > 0 && (data == null || labels == null)) || (long)n * dim > int.MaxValue)
+            return -1;
+
+        try
+        {
+            var managedLabels = new ReadOnlySpan<int>(labels, n).ToArray();
+            var counts = RKNNC.RKNNC.CompareGraphEdges(ReadData(data, n, dim), k, managedLabels, t);
+            outCounts[0] = counts.Knn.IntraCluster;
+            outCounts[1] = counts.Knn.InterCluster;
+            outCounts[2] = counts.ReciprocalKnn.IntraCluster;
+            outCounts[3] = counts.ReciprocalKnn.InterCluster;
+            outCounts[4] = counts.Ranked.IntraCluster;
+            outCounts[5] = counts.Ranked.InterCluster;
+            return 0;
+        }
+        catch
+        {
+            return -2;
+        }
+    }
+
     // t = -1 is unfiltered. With labels, histograms are packed as total, intra, inter,
     // and outClusters holds (edge count, difference sum) for each dense label ID.
     [UnmanagedCallersOnly(EntryPoint = "rank_difference_statistics", CallConvs = new[] { typeof(CallConvCdecl) })]

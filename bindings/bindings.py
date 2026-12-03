@@ -54,6 +54,14 @@ def _as_2d_d64(x: npt.ArrayLike, dim_expected=None):
     return a if a.flags["C_CONTIGUOUS"] else np.ascontiguousarray(a)
 
 
+def _dense_labels(labels: npt.ArrayLike, n: int):
+    y = np.asarray(labels)
+    if y.shape != (n,):
+        raise ValueError("provide one label per data row")
+    unique, inverse = np.unique(y, return_inverse=True)
+    return unique, np.ascontiguousarray(inverse, dtype=np.int32)
+
+
 # Application Binary Interface
 lib = _load_lib()
 lib.cluster.restype = ct.c_int
@@ -82,6 +90,19 @@ _cluster_seeded = getattr(lib, "cluster_seeded", None)
 if _cluster_seeded is not None:
     _cluster_seeded.restype = ct.c_int
     _cluster_seeded.argtypes = lib.cluster.argtypes + [ct.c_int, ct.c_int, ct.c_int]
+
+_compare_graph_edges = getattr(lib, "compare_graph_edges", None)
+if _compare_graph_edges is not None:
+    _compare_graph_edges.restype = ct.c_int
+    _compare_graph_edges.argtypes = [
+        ct.POINTER(ct.c_double),  # data
+        ct.POINTER(ct.c_int),  # label IDs
+        ct.POINTER(ct.c_int64),  # six edge counts
+        ct.c_int,  # n
+        ct.c_int,  # dim
+        ct.c_int,  # k
+        ct.c_int,  # threshold
+    ]
 
 _rank_difference_statistics = getattr(lib, "rank_difference_statistics", None)
 if _rank_difference_statistics is not None:
@@ -192,6 +213,86 @@ def cluster(
     return _cluster_array(x, k, threshold, min_pts, weighting, graph_type, random_seed)
 
 
+@dataclass(frozen=True)
+class ClusterEdgeCounts:
+    """Unweighted edge counts split by whether the endpoint labels match."""
+
+    intra_cluster: int
+    inter_cluster: int
+
+    def _except(self, subset: "ClusterEdgeCounts") -> "ClusterEdgeCounts":
+        return ClusterEdgeCounts(
+            self.intra_cluster - subset.intra_cluster,
+            self.inter_cluster - subset.inter_cluster,
+        )
+
+
+@dataclass(frozen=True)
+class GraphEdgeComparison:
+    """Edge counts for graphs built from the same neighbor lists and labels."""
+
+    knn: ClusterEdgeCounts
+    reciprocal_knn: ClusterEdgeCounts
+    ranked: ClusterEdgeCounts
+
+    @property
+    def removed_from_knn(self) -> ClusterEdgeCounts:
+        """Edges in kNN that are absent from the ranked graph."""
+        return self.knn._except(self.ranked)
+
+    @property
+    def removed_from_reciprocal_knn(self) -> ClusterEdgeCounts:
+        """Edges in mutual kNN that are absent from the ranked graph."""
+        return self.reciprocal_knn._except(self.ranked)
+
+
+def compare_graph_edges(
+    data: npt.ArrayLike, k: int, labels: npt.ArrayLike, threshold: int = 2
+) -> GraphEdgeComparison:
+    """Compare graph edges before clustering using one reference label per row.
+
+    kNN includes any pair selected by either endpoint, mutual kNN requires
+    both, and ranked also requires a rank difference <= threshold. Each
+    undirected edge is counted once, irrespective of weight. Equal labels
+    count as intra-cluster, including when both labels are -1.
+    """
+    x = _as_2d_d64(data)
+    n, dim = x.shape
+    k = operator.index(k)
+    threshold = operator.index(threshold)
+    if k <= 0:
+        raise ValueError("k must be positive")
+    if threshold < 0:
+        raise ValueError("threshold must be non-negative")
+    if max(n, dim, x.size) > np.iinfo(np.int32).max:
+        raise ValueError("data is too large for the native library")
+
+    _, label_ids = _dense_labels(labels, n)
+    if _compare_graph_edges is None:
+        raise RuntimeError(
+            "The native library does not support graph edge comparison; rebuild or upgrade rknnc"
+        )
+
+    k = min(k, max(1, n - 1))
+    counts = (ct.c_int64 * 6)()
+    status = _compare_graph_edges(
+        x.ctypes.data_as(ct.POINTER(ct.c_double)),
+        label_ids.ctypes.data_as(ct.POINTER(ct.c_int)),
+        counts,
+        n,
+        dim,
+        k,
+        min(threshold, k - 1),
+    )
+    if status < 0:
+        raise RuntimeError("Native graph edge comparison failed")
+    return GraphEdgeComparison(
+        ClusterEdgeCounts(counts[0], counts[1]),
+        ClusterEdgeCounts(counts[2], counts[3]),
+        ClusterEdgeCounts(counts[4], counts[5]),
+    )
+
+
 @dataclass
 class RankDifferenceStatistics:
     """Rank-difference histograms and optional per-label totals as NumPy arrays."""
@@ -251,11 +352,7 @@ def rank_difference_statistics(
 
     cluster_labels = label_ids = cluster_totals = None
     if labels is not None:
-        y = np.asarray(labels)
-        if y.shape != (n,):
-            raise ValueError("provide one label per data row")
-        cluster_labels, inverse = np.unique(y, return_inverse=True)
-        label_ids = np.ascontiguousarray(inverse, dtype=np.int32)
+        cluster_labels, label_ids = _dense_labels(labels, n)
         cluster_totals = np.empty((len(cluster_labels), 2), dtype=np.int64)
 
     if _rank_difference_statistics is None:
