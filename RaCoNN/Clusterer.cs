@@ -3,12 +3,12 @@ using MapMinimizer;
 namespace RaCoNN;
 
 /// <summary>Builds a neighbor graph and clusters it using the hierarchical map equation.</summary>
-public sealed class RaCoNN
+public sealed class Clusterer
 {
     private readonly RaCoNNParameters parameters;
     private readonly MapEquationOptimizer optimizer;
 
-    public RaCoNN(RaCoNNParameters parameters)
+    public Clusterer(RaCoNNParameters parameters)
     {
         ArgumentNullException.ThrowIfNull(parameters);
         parameters.Validate();

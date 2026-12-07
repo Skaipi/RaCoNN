@@ -1,6 +1,5 @@
 using MapMinimizer;
 using RaCoNN;
-using Clusterer = RaCoNN.RaCoNN;
 
 namespace MapMinimizer.Tests;
 

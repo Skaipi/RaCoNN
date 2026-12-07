@@ -7,16 +7,24 @@ Automatic selection implements Section 2.6 of the paper. It selects a graph that
 ## C#
 
 ```csharp
-using Clusterer = RaCoNN.RaCoNN;
+using RaCoNN;
 
 double[][] data = [[0.0], [1.0], [3.0], [7.0], [16.0]];
-var automatic = new Clusterer(data, neighborhoodSizes: [1, 2, 3, 4], rankTolerances: [0, 1, 2],
-    targetDegree: 2, minPoints: 2);
-var (k, t) = automatic.Parameters;
-int[] labels = automatic.Cluster();
+var automatic = new Clusterer(new RaCoNNParameters
+{
+    Neighbors = NeighborParameters.Automatic([1, 2, 3, 4], [0, 1, 2], targetDegree: 2),
+    MinPoints = 2,
+});
+var result = automatic.Cluster(data);
+var (k, t) = result.Parameters;
+int[] labels = result.Labels;
 
-var manual = new Clusterer(data, (3, 1), minPoints: 2);
-int[] manualLabels = manual.Cluster();
+var manual = new Clusterer(new RaCoNNParameters
+{
+    Neighbors = NeighborParameters.Fixed((3, 1)),
+    MinPoints = 2,
+});
+int[] manualLabels = manual.Cluster(data).Labels;
 ```
 
 ## Python

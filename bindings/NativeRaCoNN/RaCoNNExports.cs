@@ -2,7 +2,6 @@ using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using MapMinimizer;
 using RaCoNN;
-using Clusterer = RaCoNN.RaCoNN;
 
 namespace NativeRaCoNN;
 
