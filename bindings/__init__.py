@@ -1,5 +1,5 @@
 from .bindings import (
-    RKNNC,
+    RaCoNN,
     ClusterEdgeCounts,
     GraphEdgeComparison,
     RankDifferenceStatistics,
@@ -9,7 +9,7 @@ from .bindings import (
 )
 
 __all__ = [
-    "RKNNC",
+    "RaCoNN",
     "ClusterEdgeCounts",
     "GraphEdgeComparison",
     "RankDifferenceStatistics",

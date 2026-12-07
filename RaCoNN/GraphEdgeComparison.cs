@@ -1,4 +1,4 @@
-namespace RKNNC;
+namespace RaCoNN;
 
 /// <summary>Unweighted edge counts split by whether the endpoint labels match.</summary>
 public readonly record struct ClusterEdgeCounts(long IntraCluster, long InterCluster)

@@ -1,4 +1,4 @@
-namespace RKNNC;
+namespace RaCoNN;
 
 /// <summary>
 /// Determines which neighbor pairs are connected before map-equation optimization.

@@ -1,4 +1,4 @@
-namespace RKNNC;
+namespace RaCoNN;
 
 /// <summary>Unweighted counts of reciprocal pairs by absolute rank difference.</summary>
 /// <param name="Histogram">Bin d counts pairs whose ranks differ by d. There is one bin per effective neighbor rank.</param>

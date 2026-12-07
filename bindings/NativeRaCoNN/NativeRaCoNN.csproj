@@ -1,7 +1,7 @@
-﻿<Project Sdk="Microsoft.NET.Sdk">
+<Project Sdk="Microsoft.NET.Sdk">
 
   <ItemGroup>
-    <ProjectReference Include="..\..\RKNNC\RKNNC.csproj" />
+    <ProjectReference Include="..\..\RaCoNN\RaCoNN.csproj" />
   </ItemGroup>
 
   <PropertyGroup>
@@ -25,7 +25,7 @@
       <_Out>$(MSBuildThisFileDirectory)..\artifacts\native\$(_Rid)\</_Out>
     </PropertyGroup>
     <ItemGroup>
-      <_PublishedLibs Include="$(PublishDir)*NativeRKNNC.*" />
+      <_PublishedLibs Include="$(PublishDir)*NativeRaCoNN.*" />
     </ItemGroup>
     <MakeDir Directories="$(_Out)" />
     <Copy SourceFiles="@(_PublishedLibs)" DestinationFolder="$(_Out)" SkipUnchangedFiles="true" />

@@ -1,57 +1,46 @@
-"""
-ctypes bindings for a C# RKNNC implementation
-"""
+"""Scikit-learn-style clustering and neighbor graph diagnostics."""
 
-import ctypes as ct
+import math
 import operator
-import platform
-import sys
 from dataclasses import dataclass
-from pathlib import Path
-from typing import Optional
+from typing import Iterable, Optional, Union
 
 import numpy as np
 import numpy.typing as npt
 
+from . import _native
 
-def _get_runtime_id():
-    sysname = platform.system()
-    arch = platform.machine().lower()
-    if sysname == "Windows":
-        return "win-arm64" if "arm" in arch else "win-x64"
-    if sysname == "Linux":
-        return "linux-arm64" if arch in ("aarch64", "arm64") else "linux-x64"
-    if sysname == "Darwin":
-        return "osx-arm64" if arch in ("arm64", "aarch64") else "osx-x64"
-    raise RuntimeError(f"Unsupported platform: {sysname} {arch}")
+_MAX_INT32 = 2**31 - 1
+_GRAPH_TYPES = {"ranked": 0, "knn": 1, "reciprocal_knn": 2}
+_WEIGHTINGS = {"unit": 0, "rank_taper": 1}
 
 
-def _get_lib_filename():
-    if sys.platform.startswith("win"):
-        return "NativeRKNNC.dll"
-    if sys.platform == "darwin":
-        return "NativeRKNNC.dylib"
-    return "NativeRKNNC.so"
-
-
-def _load_lib():
-    rid = _get_runtime_id()
-    _base_path = Path(__file__).resolve().parent
-    _lib_path = _base_path / "artifacts" / "native" / rid / _get_lib_filename()
-    if not _lib_path.exists():
-        raise FileNotFoundError(f"Native library missing {_lib_path}")
-    return ct.CDLL(str(_lib_path))
-
-
-def _as_2d_d64(x: npt.ArrayLike, dim_expected=None):
-    a = np.asarray(x, dtype=np.double)
-    if a.ndim == 1:
-        a = a.reshape(1, -1)
-    if a.ndim != 2:
+def _as_2d_d64(data: npt.ArrayLike):
+    x = np.asarray(data, dtype=np.double)
+    if x.ndim == 1:
+        x = x.reshape(1, -1)
+    if x.ndim != 2:
         raise ValueError("expected a 2D array of shape (n, dim) or a 1D vector")
-    if dim_expected is not None and a.shape[1] != dim_expected:
-        raise ValueError(f"expected dim={dim_expected}, got {a.shape[1]}")
-    return a if a.flags["C_CONTIGUOUS"] else np.ascontiguousarray(a)
+    n, dim = x.shape
+    if n and dim == 0:
+        raise ValueError("data rows must contain at least one coordinate")
+    if max(n, dim, x.size) > _MAX_INT32:
+        raise ValueError("data is too large for the native library")
+    return np.ascontiguousarray(x)
+
+
+def _integer(value, name):
+    try:
+        return operator.index(value)
+    except TypeError:
+        raise TypeError(f"{name} must be an integer") from None
+
+
+def _candidates(values, name, minimum, maximum):
+    candidates = [_integer(value, name) for value in values] if values is not None else []
+    if not candidates or any(not minimum <= value <= maximum for value in candidates):
+        raise ValueError(f"{name} must contain integers between {minimum} and {maximum}")
+    return candidates
 
 
 def _dense_labels(labels: npt.ArrayLike, n: int):
@@ -62,140 +51,19 @@ def _dense_labels(labels: npt.ArrayLike, n: int):
     return unique, np.ascontiguousarray(inverse, dtype=np.int32)
 
 
-# Application Binary Interface
-lib = _load_lib()
-lib.cluster.restype = ct.c_int
-lib.cluster.argtypes = [
-    ct.POINTER(ct.c_double),  # data
-    ct.POINTER(ct.c_int),  # cluster assignment vector
-    ct.c_int,  # n
-    ct.c_int,  # dim
-    ct.c_int,  # k
-    ct.c_int,  # t
-    ct.c_int,  # min_pts
-]
-
-# Older native libraries remain usable for the ranked graph.
-_cluster_weighted = getattr(lib, "cluster_weighted", None)
-if _cluster_weighted is not None:
-    _cluster_weighted.restype = ct.c_int
-    _cluster_weighted.argtypes = lib.cluster.argtypes + [ct.c_int]
-
-_cluster_with_graph = getattr(lib, "cluster_with_graph", None)
-if _cluster_with_graph is not None:
-    _cluster_with_graph.restype = ct.c_int
-    _cluster_with_graph.argtypes = lib.cluster.argtypes + [ct.c_int, ct.c_int]
-
-_cluster_seeded = getattr(lib, "cluster_seeded", None)
-if _cluster_seeded is not None:
-    _cluster_seeded.restype = ct.c_int
-    _cluster_seeded.argtypes = lib.cluster.argtypes + [ct.c_int, ct.c_int, ct.c_int]
-
-_compare_graph_edges = getattr(lib, "compare_graph_edges", None)
-if _compare_graph_edges is not None:
-    _compare_graph_edges.restype = ct.c_int
-    _compare_graph_edges.argtypes = [
-        ct.POINTER(ct.c_double),  # data
-        ct.POINTER(ct.c_int),  # label IDs
-        ct.POINTER(ct.c_int64),  # six edge counts
-        ct.c_int,  # n
-        ct.c_int,  # dim
-        ct.c_int,  # k
-        ct.c_int,  # threshold
-    ]
-
-_rank_difference_statistics = getattr(lib, "rank_difference_statistics", None)
-if _rank_difference_statistics is not None:
-    _rank_difference_statistics.restype = ct.c_int
-    _rank_difference_statistics.argtypes = [
-        ct.POINTER(ct.c_double),  # data
-        ct.POINTER(ct.c_int),  # optional dense label IDs
-        ct.POINTER(ct.c_int64),  # histograms
-        ct.POINTER(ct.c_int64),  # per-label counts and sums
-        ct.c_int,  # n
-        ct.c_int,  # dim
-        ct.c_int,  # k
-        ct.c_int,  # threshold (-1 means no cutoff)
-        ct.c_int,  # number of distinct labels
-    ]
-
-
-_GRAPH_TYPES = {"ranked": 0, "knn": 1, "reciprocal_knn": 2}
-
-
-def _cluster_array(
-    x: np.ndarray,
-    k: int,
-    threshold: int,
-    min_pts: int,
-    weighting: str,
-    graph_type: str,
-    random_seed: Optional[int],
-):
-    n = int(x.shape[0])
-    dim = int(x.shape[1])
-    if k <= 0:
-        raise ValueError("k must be positive")
-    if threshold < 0:
-        raise ValueError("threshold must be non-negative")
-    if min_pts <= 0:
-        raise ValueError("min_pts must be positive")
-    if weighting not in ("unit", "rank_taper"):
-        raise ValueError("weighting must be 'unit' or 'rank_taper'")
-    if not isinstance(graph_type, str) or graph_type not in _GRAPH_TYPES:
-        raise ValueError("graph_type must be 'ranked', 'knn', or 'reciprocal_knn'")
-    if random_seed is not None:
-        try:
-            random_seed = operator.index(random_seed)
-        except TypeError:
-            raise TypeError("random_seed must be an integer or None") from None
-        if not -(2**31) <= random_seed < 2**31:
-            raise ValueError("random_seed must fit in a signed 32-bit integer")
-
-    result = np.empty(n, dtype=np.int32)
-    arguments = (
-        x.ctypes.data_as(ct.POINTER(ct.c_double)),
-        result.ctypes.data_as(ct.POINTER(ct.c_int)),
-        n,
-        dim,
-        k,
-        threshold,
-        min_pts,
-    )
-    weighting_id = int(weighting == "rank_taper")
-    graph_type_id = _GRAPH_TYPES[graph_type]
-    if random_seed is not None:
-        status = _cluster_seeded(*arguments, weighting_id, graph_type_id, random_seed)
-    elif _cluster_with_graph is not None:
-        status = _cluster_with_graph(*arguments, weighting_id, graph_type_id)
-    elif graph_type != "ranked":
-        raise RuntimeError(
-            "The native library does not support graph selection; rebuild or upgrade rknnc"
-        )
-    elif weighting == "unit":
-        status = lib.cluster(*arguments)
-    elif _cluster_weighted is not None:
-        status = _cluster_weighted(*arguments, 1)
-    else:
-        raise RuntimeError(
-            "The native library does not support rank_taper; rebuild or upgrade rknnc"
-        )
-    if status < 0:
-        raise RuntimeError("Native cluster failed")
-    return result
-
-
 def cluster(
     data: npt.ArrayLike,
-    k: int,
+    k: Union[int, tuple[int, int]],
     threshold: int = 2,
     min_pts: int = 2,
     weighting: str = "unit",
     *,
     graph_type: str = "ranked",
     random_seed: Optional[int] = None,
-):
+) -> npt.NDArray[np.int32]:
     """Cluster data using hierarchical map-equation optimization on an undirected graph.
+
+    Pass either an integer ``k`` with a separate ``threshold`` or a ``(k, T)`` tuple.
 
     ``graph_type="ranked"`` keeps reciprocal neighbors whose rank difference is
     at most ``threshold`` and uses the chosen ``weighting`` (``"unit"`` or
@@ -209,8 +77,9 @@ def cluster(
     Set ``random_seed`` to a signed 32-bit integer to make the optimizer's
     trials reproducible. The default, None, uses a fresh seed on each run.
     """
-    x = _as_2d_d64(data)
-    return _cluster_array(x, k, threshold, min_pts, weighting, graph_type, random_seed)
+    return RaCoNN(
+        k, threshold, min_pts, weighting, graph_type=graph_type, random_seed=random_seed
+    ).fit_predict(data)
 
 
 @dataclass(frozen=True)
@@ -257,35 +126,17 @@ def compare_graph_edges(
     count as intra-cluster, including when both labels are -1.
     """
     x = _as_2d_d64(data)
-    n, dim = x.shape
+    n = x.shape[0]
     k = operator.index(k)
     threshold = operator.index(threshold)
     if k <= 0:
         raise ValueError("k must be positive")
     if threshold < 0:
         raise ValueError("threshold must be non-negative")
-    if max(n, dim, x.size) > np.iinfo(np.int32).max:
-        raise ValueError("data is too large for the native library")
 
     _, label_ids = _dense_labels(labels, n)
-    if _compare_graph_edges is None:
-        raise RuntimeError(
-            "The native library does not support graph edge comparison; rebuild or upgrade rknnc"
-        )
-
     k = min(k, max(1, n - 1))
-    counts = (ct.c_int64 * 6)()
-    status = _compare_graph_edges(
-        x.ctypes.data_as(ct.POINTER(ct.c_double)),
-        label_ids.ctypes.data_as(ct.POINTER(ct.c_int)),
-        counts,
-        n,
-        dim,
-        k,
-        min(threshold, k - 1),
-    )
-    if status < 0:
-        raise RuntimeError("Native graph edge comparison failed")
+    counts = _native.graph_edge_counts(x, label_ids, k, min(threshold, k - 1))
     return GraphEdgeComparison(
         ClusterEdgeCounts(counts[0], counts[1]),
         ClusterEdgeCounts(counts[2], counts[3]),
@@ -336,7 +187,7 @@ def rank_difference_statistics(
     all fields except ``histogram`` are None.
     """
     x = _as_2d_d64(data)
-    n, dim = x.shape
+    n = x.shape[0]
     k = operator.index(k)
     if k <= 0:
         raise ValueError("k must be positive")
@@ -347,41 +198,13 @@ def rank_difference_statistics(
         if t < 0:
             raise ValueError("threshold must be non-negative")
         t = min(t, max(0, bins - 1))
-    if max(n, dim, x.size) > np.iinfo(np.int32).max:
-        raise ValueError("data is too large for the native library")
 
-    cluster_labels = label_ids = cluster_totals = None
+    cluster_labels = label_ids = None
     if labels is not None:
         cluster_labels, label_ids = _dense_labels(labels, n)
-        cluster_totals = np.empty((len(cluster_labels), 2), dtype=np.int64)
 
-    if _rank_difference_statistics is None:
-        raise RuntimeError(
-            "The native library does not support rank statistics; rebuild or upgrade rknnc"
-        )
-
-    histograms = np.empty((1 if labels is None else 3, bins), dtype=np.int64)
-    status = _rank_difference_statistics(
-        x.ctypes.data_as(ct.POINTER(ct.c_double)),
-        (
-            label_ids.ctypes.data_as(ct.POINTER(ct.c_int))
-            if label_ids is not None
-            else None
-        ),
-        histograms.ctypes.data_as(ct.POINTER(ct.c_int64)),
-        (
-            cluster_totals.ctypes.data_as(ct.POINTER(ct.c_int64))
-            if cluster_totals is not None
-            else None
-        ),
-        n,
-        dim,
-        max(1, bins),
-        t,
-        0 if cluster_labels is None else len(cluster_labels),
-    )
-    if status < 0:
-        raise RuntimeError("Native rank difference statistics failed")
+    cluster_count = 0 if cluster_labels is None else len(cluster_labels)
+    histograms, cluster_totals = _native.rank_difference_counts(x, label_ids, cluster_count, bins, t)
     if cluster_totals is None:
         return RankDifferenceStatistics(histograms[0], None, None, None, None, None)
     return RankDifferenceStatistics(
@@ -394,18 +217,25 @@ def rank_difference_statistics(
     )
 
 
-class RKNNC:
-    """Scikit-learn-style estimator with the same options as :func:`cluster`."""
+class RaCoNN:
+    """Cluster data with a fixed ``(k, T)`` pair or use :meth:`automatic` to select it.
+
+    Call :meth:`fit_predict` for labels or :meth:`fit` to store them in ``labels_``.
+    The fixed mode also accepts ``k`` and ``threshold`` as separate arguments.
+    """
 
     def __init__(
         self,
-        k: int,
+        k: Optional[Union[int, tuple[int, int]]],
         threshold: int = 2,
         min_pts: int = 2,
         weighting: str = "unit",
         *,
         graph_type: str = "ranked",
         random_seed: Optional[int] = None,
+        neighborhood_sizes: Optional[Iterable[int]] = None,
+        rank_tolerances: Optional[Iterable[int]] = None,
+        target_degree: float = 8.0,
     ):
         self.k = k
         self.threshold = threshold
@@ -413,23 +243,88 @@ class RKNNC:
         self.weighting = weighting
         self.graph_type = graph_type
         self.random_seed = random_seed
+        self.neighborhood_sizes = neighborhood_sizes
+        self.rank_tolerances = rank_tolerances
+        self.target_degree = target_degree
 
-    def fit(self, X: npt.ArrayLike, y=None):
+    @classmethod
+    def automatic(
+        cls,
+        neighborhood_sizes: Iterable[int],
+        rank_tolerances: Iterable[int],
+        *,
+        target_degree: float = 8.0,
+        min_pts: int = 2,
+        weighting: str = "unit",
+        random_seed: Optional[int] = None,
+    ) -> "RaCoNN":
+        """Select ``(k, T)`` at fit time to reach the target mean degree.
+
+        Supply positive neighborhood sizes smaller than the number of rows
+        and nonnegative rank tolerances. An unattainable target selects the
+        most edges. Ties favor smaller tolerances, then smaller sizes.
+        For empty and singleton inputs the graph is edgeless.
+        """
+        return cls(
+            k=None,
+            min_pts=min_pts,
+            weighting=weighting,
+            random_seed=random_seed,
+            neighborhood_sizes=tuple(neighborhood_sizes),
+            rank_tolerances=tuple(rank_tolerances),
+            target_degree=target_degree,
+        )
+
+    def fit(self, X: npt.ArrayLike, y=None) -> "RaCoNN":
         """Cluster ``X`` and store the resulting labels on ``labels_``."""
         x = _as_2d_d64(X)
-        self.labels_ = _cluster_array(
-            x,
-            self.k,
-            self.threshold,
-            self.min_pts,
-            self.weighting,
-            self.graph_type,
-            self.random_seed,
-        )
-        self.n_features_in_ = int(x.shape[1])
+        self.labels_ = self._cluster(x)
+        self.n_features_in_ = x.shape[1]
         return self
 
-    def fit_predict(self, X: npt.ArrayLike, y=None):
+    def _cluster(self, x):
+        min_pts = _integer(self.min_pts, "min_pts")
+        if not 1 <= min_pts <= _MAX_INT32:
+            raise ValueError("min_pts must be a positive signed 32-bit integer")
+        if not isinstance(self.weighting, str) or self.weighting not in _WEIGHTINGS:
+            raise ValueError("weighting must be 'unit' or 'rank_taper'")
+        if not isinstance(self.graph_type, str) or self.graph_type not in _GRAPH_TYPES:
+            raise ValueError("graph_type must be 'ranked', 'knn', or 'reciprocal_knn'")
+
+        weighting = _WEIGHTINGS[self.weighting]
+        seed = self.random_seed
+        if seed is not None:
+            seed = _integer(seed, "random_seed")
+            if not -(_MAX_INT32 + 1) <= seed <= _MAX_INT32:
+                raise ValueError("random_seed must fit in a signed 32-bit integer")
+
+        if self.k is None:
+            return self._cluster_automatic(x, min_pts, weighting, seed)
+        if self.neighborhood_sizes is not None or self.rank_tolerances is not None:
+            raise ValueError("candidate sets require automatic selection")
+
+        k, threshold = self.k if isinstance(self.k, tuple) else (self.k, self.threshold)
+        k = _integer(k, "k")
+        threshold = _integer(threshold, "threshold")
+        if k <= 0:
+            raise ValueError("k must be positive")
+        if not 0 <= threshold <= _MAX_INT32:
+            raise ValueError("threshold must be a nonnegative signed 32-bit integer")
+        pair = min(k, max(1, x.shape[0] - 1)), threshold
+        return _native.cluster_fixed(x, pair, min_pts, weighting, _GRAPH_TYPES[self.graph_type], seed)
+
+    def _cluster_automatic(self, x, min_pts, weighting, seed):
+        if self.graph_type != "ranked":
+            raise ValueError("automatic selection requires graph_type='ranked'")
+        if not math.isfinite(self.target_degree) or self.target_degree <= 0:
+            raise ValueError("target_degree must be positive and finite")
+
+        n = x.shape[0]
+        sizes = _candidates(self.neighborhood_sizes, "neighborhood_sizes", 1, n - 1 if n >= 2 else _MAX_INT32)
+        tolerances = _candidates(self.rank_tolerances, "rank_tolerances", 0, _MAX_INT32)
+        return _native.cluster_automatic(x, sizes, tolerances, self.target_degree, min_pts, weighting, seed)
+
+    def fit_predict(self, X: npt.ArrayLike, y=None) -> npt.NDArray[np.int32]:
         """Cluster ``X`` and return the assigned labels."""
         return self.fit(X, y).labels_
 
@@ -442,6 +337,9 @@ class RKNNC:
             "weighting": self.weighting,
             "graph_type": self.graph_type,
             "random_seed": self.random_seed,
+            "neighborhood_sizes": self.neighborhood_sizes,
+            "rank_tolerances": self.rank_tolerances,
+            "target_degree": self.target_degree,
         }
 
     def set_params(self, **params):

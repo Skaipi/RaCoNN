@@ -1,28 +1,59 @@
-﻿using System.Runtime.CompilerServices;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using MapMinimizer;
+using RaCoNN;
+using Clusterer = RaCoNN.RaCoNN;
 
-namespace NativeRKNNC;
+namespace NativeRaCoNN;
 
-public static unsafe class RKNNCExport
+public static unsafe class RaCoNNExport
 {
     [UnmanagedCallersOnly(EntryPoint = "cluster", CallConvs = new[] { typeof(CallConvCdecl) })]
     public static int Cluster(double* data, int* outLabels, int n, int dim, int k, int t, int minPoints)
-        => ClusterCore(data, outLabels, n, dim, k, t, minPoints, RKNNC.EdgeWeighting.Unit, RKNNC.NeighborGraphType.Ranked);
+        => ClusterFixed(data, outLabels, n, dim, (k, t), minPoints, EdgeWeighting.Unit, NeighborGraphType.Ranked);
 
     [UnmanagedCallersOnly(EntryPoint = "cluster_weighted", CallConvs = new[] { typeof(CallConvCdecl) })]
     public static int ClusterWeighted(double* data, int* outLabels, int n, int dim, int k, int t, int minPoints, int weighting)
-        => ClusterCore(data, outLabels, n, dim, k, t, minPoints, (RKNNC.EdgeWeighting)weighting, RKNNC.NeighborGraphType.Ranked);
+        => ClusterFixed(data, outLabels, n, dim, (k, t), minPoints, (EdgeWeighting)weighting, NeighborGraphType.Ranked);
 
     [UnmanagedCallersOnly(EntryPoint = "cluster_with_graph", CallConvs = new[] { typeof(CallConvCdecl) })]
     public static int ClusterWithGraph(double* data, int* outLabels, int n, int dim, int k, int t, int minPoints,
         int weighting, int graphType)
-        => ClusterCore(data, outLabels, n, dim, k, t, minPoints, (RKNNC.EdgeWeighting)weighting, (RKNNC.NeighborGraphType)graphType);
+        => ClusterFixed(data, outLabels, n, dim, (k, t), minPoints, (EdgeWeighting)weighting, (NeighborGraphType)graphType);
 
     [UnmanagedCallersOnly(EntryPoint = "cluster_seeded", CallConvs = new[] { typeof(CallConvCdecl) })]
     public static int ClusterSeeded(double* data, int* outLabels, int n, int dim, int k, int t, int minPoints,
         int weighting, int graphType, int randomSeed)
-        => ClusterCore(data, outLabels, n, dim, k, t, minPoints,
-            (RKNNC.EdgeWeighting)weighting, (RKNNC.NeighborGraphType)graphType, randomSeed);
+        => ClusterFixed(data, outLabels, n, dim, (k, t), minPoints,
+            (EdgeWeighting)weighting, (NeighborGraphType)graphType, randomSeed);
+
+    [UnmanagedCallersOnly(EntryPoint = "cluster_auto", CallConvs = new[] { typeof(CallConvCdecl) })]
+    public static int ClusterAuto(double* data, int* outLabels, int n, int dim, int* sizes, int sizeCount,
+        int* tolerances, int toleranceCount, double targetDegree, int minPoints, int weighting, int* randomSeed)
+    {
+        if (!ValidClusteringInput(data, outLabels, n, dim, minPoints, (EdgeWeighting)weighting) ||
+            sizes == null || sizeCount <= 0 || tolerances == null || toleranceCount <= 0)
+            return -1;
+
+        try
+        {
+            var neighbors = NeighborParameters.Automatic(
+                new ReadOnlySpan<int>(sizes, sizeCount).ToArray(),
+                new ReadOnlySpan<int>(tolerances, toleranceCount).ToArray(),
+                targetDegree);
+            return RunClustering(data, outLabels, n, dim, new RaCoNNParameters
+            {
+                Neighbors = neighbors,
+                MinPoints = minPoints,
+                Weighting = (EdgeWeighting)weighting,
+                MapEquation = new MapEquationParameters { RandomSeed = randomSeed == null ? null : *randomSeed },
+            });
+        }
+        catch
+        {
+            return -2;
+        }
+    }
 
     // outCounts holds (intra, inter) pairs for kNN, reciprocal kNN, and ranked, in that order.
     [UnmanagedCallersOnly(EntryPoint = "compare_graph_edges", CallConvs = new[] { typeof(CallConvCdecl) })]
@@ -35,7 +66,7 @@ public static unsafe class RKNNCExport
         try
         {
             var managedLabels = new ReadOnlySpan<int>(labels, n).ToArray();
-            var counts = RKNNC.RKNNC.CompareGraphEdges(ReadData(data, n, dim), k, managedLabels, t);
+            var counts = Clusterer.CompareGraphEdges(ReadData(data, n, dim), k, managedLabels, t);
             outCounts[0] = counts.Knn.IntraCluster;
             outCounts[1] = counts.Knn.InterCluster;
             outCounts[2] = counts.ReciprocalKnn.IntraCluster;
@@ -72,7 +103,7 @@ public static unsafe class RKNNCExport
                         return -1;
             }
 
-            var stats = RKNNC.RKNNC.GetRankDifferenceStatistics(ReadData(data, n, dim), k, managedLabels,
+            var stats = Clusterer.GetRankDifferenceStatistics(ReadData(data, n, dim), k, managedLabels,
                 t == -1 ? null : t);
             int bins = stats.Histogram.Length;
             stats.Histogram.AsSpan().CopyTo(new Span<long>(outHistograms, bins));
@@ -96,28 +127,40 @@ public static unsafe class RKNNCExport
         }
     }
 
-    private static int ClusterCore(double* data, int* outLabels, int n, int dim, int k, int t, int minPoints,
-        RKNNC.EdgeWeighting weighting, RKNNC.NeighborGraphType graphType, int? randomSeed = null)
+    private static int ClusterFixed(double* data, int* outLabels, int n, int dim, (int K, int T) pair, int minPoints,
+        EdgeWeighting weighting, NeighborGraphType graphType, int? randomSeed = null)
     {
-        if (data == null || outLabels == null || n < 0 || dim < 0 || k <= 0 || t < 0 || minPoints <= 0)
-            return -1;
-        if ((long)n * dim > int.MaxValue)
-            return -1;
-        if (!Enum.IsDefined(weighting) || !Enum.IsDefined(graphType))
+        if (!ValidClusteringInput(data, outLabels, n, dim, minPoints, weighting) ||
+            pair.K <= 0 || pair.T < 0 || !Enum.IsDefined(graphType))
             return -1;
 
         try
         {
-            var rknnc = new RKNNC.RKNNC(ReadData(data, n, dim), k, graphType, t, minPoints, weighting);
-            int[] assignments = rknnc.Cluster(randomSeed);
-            for (int i = 0; i < n; i++)
-                outLabels[i] = assignments[i];
-            return 0;
+            return RunClustering(data, outLabels, n, dim, new RaCoNNParameters
+            {
+                Neighbors = NeighborParameters.Fixed(pair),
+                MinPoints = minPoints,
+                Weighting = weighting,
+                GraphType = graphType,
+                MapEquation = new MapEquationParameters { RandomSeed = randomSeed },
+            });
         }
         catch
         {
             return -2;
         }
+    }
+
+    private static bool ValidClusteringInput(double* data, int* outLabels, int n, int dim, int minPoints,
+        EdgeWeighting weighting) =>
+        data != null && outLabels != null && n >= 0 && dim >= 0 && (long)n * dim <= int.MaxValue &&
+        minPoints > 0 && Enum.IsDefined(weighting);
+
+    private static int RunClustering(double* data, int* outLabels, int n, int dim, RaCoNNParameters parameters)
+    {
+        var result = new Clusterer(parameters).Cluster(ReadData(data, n, dim));
+        result.Labels.AsSpan().CopyTo(new Span<int>(outLabels, n));
+        return 0;
     }
 
     private static double[][] ReadData(double* data, int n, int dim)
