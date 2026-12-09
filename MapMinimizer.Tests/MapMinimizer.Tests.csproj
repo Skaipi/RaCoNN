@@ -14,7 +14,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\MapMinimizer\MapMinimizer.csproj" />
-    <ProjectReference Include="..\RKNNC\RKNNC.csproj" />
+    <ProjectReference Include="..\RaCoNN\RaCoNN.csproj" />
   </ItemGroup>
 
   <ItemGroup>

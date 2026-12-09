@@ -1,3 +1,19 @@
-from .bindings import RKNNC, RankDifferenceStatistics, cluster, rank_difference_statistics
+from .bindings import (
+    RaCoNN,
+    ClusterEdgeCounts,
+    GraphEdgeComparison,
+    RankDifferenceStatistics,
+    cluster,
+    compare_graph_edges,
+    rank_difference_statistics,
+)
 
-__all__ = ["RKNNC", "RankDifferenceStatistics", "cluster", "rank_difference_statistics"]
+__all__ = [
+    "RaCoNN",
+    "ClusterEdgeCounts",
+    "GraphEdgeComparison",
+    "RankDifferenceStatistics",
+    "cluster",
+    "compare_graph_edges",
+    "rank_difference_statistics",
+]

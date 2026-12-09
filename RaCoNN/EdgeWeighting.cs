@@ -1,4 +1,4 @@
-namespace RKNNC;
+namespace RaCoNN;
 
 /// <summary>
 /// Edge strengths used by the reciprocal-rank graph.

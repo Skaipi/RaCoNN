@@ -1,11 +1,10 @@
-namespace RKNNC;
+namespace RaCoNN;
 
 internal static class ClusterFilter
 {
     internal static int[] Apply(int[] labels, int minPoints)
     {
-        if (minPoints <= 1)
-            return labels;
+        if (minPoints <= 1) return labels;
 
         var counts = new Dictionary<int, int>();
 
@@ -15,6 +14,7 @@ internal static class ClusterFilter
             counts[label] = counts.TryGetValue(label, out var c) ? c + 1 : 1;
         }
 
+        //TODO: maybe filter in-place?
         var filtered = (int[])labels.Clone();
 
         for (int i = 0; i < filtered.Length; i++)

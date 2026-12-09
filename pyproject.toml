@@ -3,9 +3,9 @@ requires = ["setuptools>=70", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "rknnc"
+name = "raconn"
 version = "0.0.1"
-description = "Reciprocal nearest-neighbor clustering with hierarchical map-equation optimization"
+description = "Rank-consistent nearest-neighbor clustering with hierarchical map-equation optimization"
 readme = "README.md"
 requires-python = ">=3.9"
 license = { text = "MIT" }
@@ -13,11 +13,11 @@ authors = [{ name = "Mateusz Skarupski (Skaipi)" }]
 dependencies = ["numpy>=1.22"]
 
 [tool.setuptools]
-package-dir = { "rknnc" = "bindings" }
-packages = ["rknnc"]
+package-dir = { "raconn" = "bindings" }
+packages = ["raconn"]
 
 [tool.setuptools.package-data]
-rknnc = ["artifacts/native/**/*"]
+raconn = ["artifacts/native/**/*NativeRaCoNN.*"]
 
 [tool.setuptools.exclude-package-data]
-rknnc = ["*.pdb", "*.xml", "*.dbg"]
+raconn = ["*.pdb", "*.xml", "*.dbg"]

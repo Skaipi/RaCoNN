@@ -1,7 +1,7 @@
 using HNSWIndex;
 using Supercluster.KDTree;
 
-namespace RKNNC;
+namespace RaCoNN;
 
 /// <summary>
 /// Finds neighbors in search order, using original data indices as point IDs.
@@ -31,7 +31,7 @@ internal sealed class NeighborSearch
 
     internal int[][] FindNeighbors(int neighborCount)
     {
-        return dimensions <= 2
+        return dimensions <= 3
             ? FindKDTreeNeighbors(neighborCount)
             : FindHNSWNeighbors(neighborCount);
     }
@@ -83,6 +83,7 @@ internal sealed class NeighborSearch
         return results;
     }
 
+    //TODO: provide efficient L2 metric implementation
     private static double L2(double[] a, double[] b)
     {
         double sum = 0;
