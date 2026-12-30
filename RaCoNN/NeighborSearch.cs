@@ -1,5 +1,5 @@
 using HNSWIndex;
-using Supercluster.KDTree;
+using RaCoNN.KDTrees;
 
 namespace RaCoNN;
 
@@ -38,24 +38,12 @@ internal sealed class NeighborSearch
 
     private int[][] FindKDTreeNeighbors(int neighborCount)
     {
-        var tree = new KDTree<double, int>(
-            dimensions,
-            data,
-            Enumerable.Range(0, data.Length).ToArray(),
-            L2,
-            double.MinValue, // avoid reflections inside KDTree
-            double.MaxValue // avoid reflections inside KDTree
-        );
+        var tree = new KDTree<double>(data);
         var results = new int[data.Length][];
         for (int i = 0; i < data.Length; i++)
         {
-            var point = data[i];
-            // Equal coordinates can put another point before the query point.
-            results[i] = tree.NearestNeighbors(point, neighborCount + 1)
-                .Where(candidate => candidate.Item2 != i)
-                .Take(neighborCount)
-                .Select(candidate => candidate.Item2)
-                .ToArray();
+            results[i] = new int[neighborCount];
+            tree.NearestNeighbors(data[i], results[i], excludedIndex: i);
         }
         return results;
     }

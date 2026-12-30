@@ -8,7 +8,7 @@
 
   <ItemGroup>
     <PackageReference Include="HNSWIndex" Version="1.6.0" />
-    <PackageReference Include="Supercluster.KDTree" Version="1.0.4" />
+    <PackageReference Include="RaCoNN.KDTrees" Version="0.1.0" />
   </ItemGroup>
 
   <ItemGroup>
