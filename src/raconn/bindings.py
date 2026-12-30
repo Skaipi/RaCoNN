@@ -1,4 +1,4 @@
-"""Scikit-learn-style clustering and neighbor graph diagnostics."""
+"""Clustering and neighbor graph diagnostics."""
 
 import math
 import operator
@@ -8,7 +8,7 @@ from typing import Iterable, Optional, Union
 import numpy as np
 import numpy.typing as npt
 
-from . import _native
+from ._bindings import RaCoNNExports
 
 _MAX_INT32 = 2**31 - 1
 _GRAPH_TYPES = {"ranked": 0, "knn": 1, "reciprocal_knn": 2}
@@ -16,7 +16,7 @@ _WEIGHTINGS = {"unit": 0, "rank_taper": 1}
 
 
 def _as_2d_d64(data: npt.ArrayLike):
-    x = np.asarray(data, dtype=np.double)
+    x = np.asarray(data)
     if x.ndim == 1:
         x = x.reshape(1, -1)
     if x.ndim != 2:
@@ -26,7 +26,7 @@ def _as_2d_d64(data: npt.ArrayLike):
         raise ValueError("data rows must contain at least one coordinate")
     if max(n, dim, x.size) > _MAX_INT32:
         raise ValueError("data is too large for the native library")
-    return np.ascontiguousarray(x)
+    return np.require(x, dtype=np.float64, requirements=["C", "A"])
 
 
 def _integer(value, name):
@@ -123,7 +123,8 @@ def compare_graph_edges(
     kNN includes any pair selected by either endpoint, mutual kNN requires
     both, and ranked also requires a rank difference <= threshold. Each
     undirected edge is counted once, irrespective of weight. Equal labels
-    count as intra-cluster, including when both labels are -1.
+    count as intra-cluster, including when both labels are -1. This diagnostic
+    copies the coordinates and label IDs into managed arrays.
     """
     x = _as_2d_d64(data)
     n = x.shape[0]
@@ -136,7 +137,7 @@ def compare_graph_edges(
 
     _, label_ids = _dense_labels(labels, n)
     k = min(k, max(1, n - 1))
-    counts = _native.graph_edge_counts(x, label_ids, k, min(threshold, k - 1))
+    counts = RaCoNNExports.compare_graph_edges(x.ravel(), *x.shape, label_ids, k, min(threshold, k - 1)).tolist()
     return GraphEdgeComparison(
         ClusterEdgeCounts(counts[0], counts[1]),
         ClusterEdgeCounts(counts[2], counts[3]),
@@ -184,37 +185,29 @@ def rank_difference_statistics(
     Supply one reference label per row to split the histogram into equal-
     and unequal-label pairs. Within-label counts, sums and means follow the
     order of ``cluster_labels`` (the sorted unique labels). Without labels,
-    all fields except ``histogram`` are None.
+    all fields except ``histogram`` are None. This diagnostic copies the inputs
+    and returns independent NumPy arrays.
     """
     x = _as_2d_d64(data)
     n = x.shape[0]
     k = operator.index(k)
     if k <= 0:
         raise ValueError("k must be positive")
-    bins = min(k, max(0, n - 1))
+    k = min(k, max(1, n - 1))
     t = -1
     if threshold is not None:
         t = operator.index(threshold)
         if t < 0:
             raise ValueError("threshold must be non-negative")
-        t = min(t, max(0, bins - 1))
+        t = min(t, k - 1)
 
-    cluster_labels = label_ids = None
-    if labels is not None:
-        cluster_labels, label_ids = _dense_labels(labels, n)
-
-    cluster_count = 0 if cluster_labels is None else len(cluster_labels)
-    histograms, cluster_totals = _native.rank_difference_counts(x, label_ids, cluster_count, bins, t)
-    if cluster_totals is None:
-        return RankDifferenceStatistics(histograms[0], None, None, None, None, None)
-    return RankDifferenceStatistics(
-        histograms[0],
-        histograms[1],
-        histograms[2],
-        cluster_labels,
-        cluster_totals[:, 0],
-        cluster_totals[:, 1],
-    )
+    cluster_labels, label_ids = (None, None) if labels is None else _dense_labels(labels, n)
+    stats = RaCoNNExports.rank_differences(x.ravel(), *x.shape, label_ids, k, t)
+    arrays = {
+        name: None if values is None else np.asarray(values, dtype=np.int64)
+        for name, values in stats.items()
+    }
+    return RankDifferenceStatistics(cluster_labels=cluster_labels, **arrays)
 
 
 class RaCoNN:
@@ -310,8 +303,13 @@ class RaCoNN:
             raise ValueError("k must be positive")
         if not 0 <= threshold <= _MAX_INT32:
             raise ValueError("threshold must be a nonnegative signed 32-bit integer")
-        pair = min(k, max(1, x.shape[0] - 1)), threshold
-        return _native.cluster_fixed(x, pair, min_pts, weighting, _GRAPH_TYPES[self.graph_type], seed)
+        k = min(k, max(1, x.shape[0] - 1))
+        labels = np.empty(x.shape[0], dtype=np.int32)
+        RaCoNNExports.cluster_fixed(
+            x, labels, k, threshold, min_pts, weighting, _GRAPH_TYPES[self.graph_type],
+            seed is not None, seed or 0,
+        )
+        return labels
 
     def _cluster_automatic(self, x, min_pts, weighting, seed):
         if self.graph_type != "ranked":
@@ -322,14 +320,19 @@ class RaCoNN:
         n = x.shape[0]
         sizes = _candidates(self.neighborhood_sizes, "neighborhood_sizes", 1, n - 1 if n >= 2 else _MAX_INT32)
         tolerances = _candidates(self.rank_tolerances, "rank_tolerances", 0, _MAX_INT32)
-        return _native.cluster_automatic(x, sizes, tolerances, self.target_degree, min_pts, weighting, seed)
+        labels = np.empty(n, dtype=np.int32)
+        RaCoNNExports.cluster_automatic(
+            x, labels, sizes, tolerances, self.target_degree, min_pts, weighting,
+            seed is not None, seed or 0,
+        )
+        return labels
 
     def fit_predict(self, X: npt.ArrayLike, y=None) -> npt.NDArray[np.int32]:
         """Cluster ``X`` and return the assigned labels."""
         return self.fit(X, y).labels_
 
     def get_params(self, deep: bool = True):
-        """Return estimator parameters for compatibility with sklearn utilities."""
+        """Return the estimator configuration."""
         return {
             "k": self.k,
             "threshold": self.threshold,
@@ -343,7 +346,7 @@ class RaCoNN:
         }
 
     def set_params(self, **params):
-        """Set estimator parameters for compatibility with sklearn utilities."""
+        """Update the estimator configuration."""
         valid_params = self.get_params(deep=False)
         for name, value in params.items():
             if name not in valid_params:

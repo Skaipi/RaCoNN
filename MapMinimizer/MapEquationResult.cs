@@ -42,4 +42,6 @@ public sealed class MapEquationResult
     /// Returns assignments at the coarsest meaningful module level.
     /// </summary>
     public int[] GetCoarsestAssignments() => GetAssignments();
+
+    internal void CopyCoarsestAssignmentsTo(Span<int> destination) => assignments[0].AsSpan().CopyTo(destination);
 }

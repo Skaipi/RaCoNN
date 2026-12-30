@@ -2,11 +2,15 @@ namespace RaCoNN;
 
 internal static class GraphDiagnostics
 {
-    internal static GraphEdgeComparison CompareEdges(double[][] data, int k, int[] labels, int threshold)
+    /// <summary>
+    /// Compares number and type of edges in different KNN graphs.
+    /// </summary>
+    internal static GraphEdgeComparison CompareEdges(NeighborSearch search, int k, int[] labels, int threshold)
     {
-        ArgumentNullException.ThrowIfNull(labels);
-        var ranks = GetRanks(data, k, labels, threshold);
+        Validate(search, k, threshold, labels.Length);
+        var ranks = new NeighborRanks(search, k);
         ClusterEdgeCounts knn = default, reciprocal = default, ranked = default;
+
         foreach (var (u, v, rankUV, rankVU) in ranks.Pairs(ranks.Size, includeOneWay: true))
         {
             bool sameCluster = labels[u] == labels[v];
@@ -19,10 +23,14 @@ internal static class GraphDiagnostics
         return new GraphEdgeComparison(knn, reciprocal, ranked);
     }
 
-    internal static RankDifferenceStatistics CountRankDifferences(double[][] data, int k, int[]? labels, int? threshold)
+    /// <summary>
+    /// Gather stats about rank differences within a dataset.
+    /// </summary>
+    internal static RankDifferenceStatistics CountRankDifferences(NeighborSearch search, int k, int[]? labels, int? threshold)
     {
-        var ranks = GetRanks(data, k, labels, threshold);
-        int cutoff = threshold ?? int.MaxValue;
+        Validate(search, k, threshold, labels?.Length);
+
+        var ranks = new NeighborRanks(search, k);
         var histogram = new long[ranks.Size];
         var intra = labels == null ? null : new long[ranks.Size];
         var inter = labels == null ? null : new long[ranks.Size];
@@ -31,19 +39,20 @@ internal static class GraphDiagnostics
             foreach (int label in labels)
                 perCluster!.TryAdd(label, default);
 
+        int cutoff = threshold ?? int.MaxValue;
         foreach (var (u, v, rankUV, rankVU) in ranks.Pairs(ranks.Size))
         {
             int difference = Math.Abs(rankUV - rankVU);
             if (difference > cutoff) continue;
             histogram[difference]++;
             if (labels == null) continue;
+
             int label = labels[u];
             if (label == labels[v])
             {
                 intra![difference]++;
                 var totals = perCluster![label];
-                perCluster[label] = new ClusterRankDifferenceStatistics(
-                    totals.EdgeCount + 1, totals.RankDifferenceSum + difference);
+                perCluster[label] = new(totals.EdgeCount + 1, totals.RankDifferenceSum + difference);
             }
             else
             {
@@ -54,14 +63,11 @@ internal static class GraphDiagnostics
         return new RankDifferenceStatistics(histogram, intra, inter, perCluster);
     }
 
-    private static NeighborRanks GetRanks(double[][] data, int k, int[]? labels, int? threshold)
+    private static void Validate(NeighborSearch search, int k, int? threshold, int? labelCount)
     {
-        ArgumentNullException.ThrowIfNull(data);
         if (k <= 0) throw new ArgumentOutOfRangeException(nameof(k));
         if (threshold < 0) throw new ArgumentOutOfRangeException(nameof(threshold));
-        if (labels != null && labels.Length != data.Length)
-            throw new ArgumentException("Provide one label per data row.", nameof(labels));
-
-        return new NeighborRanks(new NeighborSearch(data), k);
+        if (labelCount.HasValue && labelCount != search.Count)
+            throw new ArgumentException("Provide one label per data row.", "labels");
     }
 }

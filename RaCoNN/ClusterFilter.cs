@@ -2,9 +2,9 @@ namespace RaCoNN;
 
 internal static class ClusterFilter
 {
-    internal static int[] Apply(int[] labels, int minPoints)
+    internal static void Apply(Span<int> labels, int minPoints)
     {
-        if (minPoints <= 1) return labels;
+        if (minPoints <= 1) return;
 
         var counts = new Dictionary<int, int>();
 
@@ -14,16 +14,11 @@ internal static class ClusterFilter
             counts[label] = counts.TryGetValue(label, out var c) ? c + 1 : 1;
         }
 
-        //TODO: maybe filter in-place?
-        var filtered = (int[])labels.Clone();
-
-        for (int i = 0; i < filtered.Length; i++)
+        for (int i = 0; i < labels.Length; i++)
         {
-            var label = filtered[i];
+            var label = labels[i];
             if (label >= 0 && counts[label] < minPoints)
-                filtered[i] = -1;
+                labels[i] = -1;
         }
-
-        return filtered;
     }
 }

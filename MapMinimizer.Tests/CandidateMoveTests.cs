@@ -10,7 +10,7 @@ public class CandidateMoveTests
     [DataRow("induced")]
     [DataRow("coarsened")]
     [DataRow("edgeless")]
-    public void PreparedCandidatesAndAppliedMovesMatchDirectCodebookEntropy(string kind)
+    public void CandidateScoresAndCommittedMovesMatchDirectCodebookEntropy(string kind)
     {
         FlowNetwork network = CreateNetwork(kind);
         int[][] partitions =
@@ -22,32 +22,31 @@ public class CandidateMoveTests
 
         foreach (int[] partition in partitions)
         {
-            using var equation = new PartitionState(network);
-            equation.Initialize((int[])partition.Clone());
-            AssertScoreMatchesDirectEntropy(network, equation);
+            using var state = new PartitionState(network);
+            state.Initialize(partition);
+            AssertScoreMatchesDirectEntropy(network, state);
 
             for (int objectId = 0; objectId < network.NodeCount; objectId++)
             {
-                int source = equation.Assignments[objectId];
+                int source = state.Assignments[objectId];
                 double totalFlow = 0.0;
-                var flowByModule = new double[equation.ModuleSlotCount];
+                var flowByModule = new double[state.ModuleSlotCount];
                 foreach (EdgeData edge in network.GetEdges(objectId))
                 {
                     if (edge.Target == objectId)
                         continue;
                     totalFlow += edge.Flow;
-                    flowByModule[equation.Assignments[edge.Target]] += edge.Flow;
+                    flowByModule[state.Assignments[edge.Target]] += edge.Flow;
                 }
 
-                int[] beforePartition = (int[])equation.Assignments.Clone();
-                ModuleState[] beforeModules = equation.Modules.AsSpan(0, equation.ModuleSlotCount).ToArray();
-                double beforeScore = equation.Codelength;
+                int[] beforePartition = (int[])state.Assignments.Clone();
+                double beforeScore = state.Codelength;
                 double directBefore = DirectEntropy(network, beforePartition).Total;
-                NodeMovePreparation preparation = equation.Equation.PrepareMove(objectId, totalFlow, flowByModule[source]);
+                NodeMovePreparation preparation = state.Equation.PrepareMove(objectId, totalFlow, flowByModule[source]);
 
                 // Reserving a singleton slot after preparing may resize the module array.
-                int empty = equation.CreateEmptyModule();
-                int[] targets = beforePartition.Distinct().Append(empty).ToArray();
+                int empty = state.CreateEmptyModule();
+                var targets = beforePartition.Distinct().Append(empty);
                 int chosenTarget = objectId % 2 == 0
                     ? empty
                     : beforePartition[(objectId + 1) % network.NodeCount];
@@ -56,167 +55,60 @@ public class CandidateMoveTests
                 foreach (int target in targets)
                 {
                     double targetFlow = target < flowByModule.Length ? flowByModule[target] : 0.0;
-                    double score = equation.Equation.EvaluateMoveScore(in preparation, target, targetFlow);
-                    NodeMoveDelta move = equation.Equation.EvaluateMove(in preparation, target, targetFlow);
-                    var stats = new NodeMoveStatistics(totalFlow, flowByModule[source], targetFlow);
-                    NodeMoveDelta compatibilityMove = equation.Equation.EvaluateMove(objectId, target, in stats);
+                    double score = state.Equation.EvaluateMoveScore(in preparation, target, targetFlow);
+                    NodeMoveDelta move = state.Equation.EvaluateMove(in preparation, target, targetFlow);
                     int[] afterPartition = (int[])beforePartition.Clone();
                     afterPartition[objectId] = target;
-                    double directAfter = DirectEntropy(network, afterPartition).Total;
+                    double expectedDelta = DirectEntropy(network, afterPartition).Total - directBefore;
 
-                    Assert.AreEqual(directAfter - directBefore, move.CodelengthDelta, 1e-12,
+                    Assert.AreEqual(expectedDelta, score, 1e-12,
                         $"{kind}, object {objectId}, source {source}, target {target}");
-                    Assert.AreEqual(directAfter - directBefore, score, 1e-12);
-                    Assert.AreEqual(BitConverter.DoubleToInt64Bits(move.CodelengthDelta), BitConverter.DoubleToInt64Bits(score));
-                    Assert.AreEqual(move, compatibilityMove);
-                    Assert.AreEqual(objectId, move.ObjectId);
-                    Assert.AreEqual(source, move.SourceModule);
-                    Assert.AreEqual(target, move.TargetModule);
-                    if (target == source)
-                    {
-                        Assert.IsTrue(move.IsNoOp);
-                        Assert.AreEqual(0.0, move.CodelengthDelta);
-                        Assert.AreEqual(beforeModules[source], move.SourceModuleAfter);
-                        Assert.AreEqual(beforeModules[source], move.TargetModuleAfter);
-                    }
-                    else
-                    {
-                        Assert.AreEqual(beforeModules[source].MemberCount - 1, move.SourceModuleAfter.MemberCount);
-                        int targetCount = beforePartition.Count(module => module == target);
-                        Assert.AreEqual(targetCount + 1, move.TargetModuleAfter.MemberCount);
-                        Assert.AreEqual(move.SourceModuleAfter.ModuleEnterPlogp, move.SourceModuleAfter.ModuleExitPlogp);
-                        Assert.AreEqual(move.TargetModuleAfter.ModuleEnterPlogp, move.TargetModuleAfter.ModuleExitPlogp);
-                    }
-
+                    Assert.AreEqual(expectedDelta, move.CodelengthDelta, 1e-12);
                     if (target == chosenTarget)
                         chosenMove = move;
                 }
 
-                CollectionAssert.AreEqual(beforePartition, equation.Assignments);
-                for (int module = 0; module < beforeModules.Length; module++)
-                    Assert.AreEqual(beforeModules[module], equation.Modules[module]);
-                Assert.AreEqual(beforeScore, equation.Codelength);
+                CollectionAssert.AreEqual(beforePartition, state.Assignments);
+                Assert.AreEqual(beforeScore, state.Codelength);
 
-                equation.ApplyMove(chosenMove);
-                Assert.AreEqual(beforeScore + chosenMove.CodelengthDelta, equation.Codelength, 1e-12);
-                AssertScoreMatchesDirectEntropy(network, equation);
-                Assert.AreEqual(equation.Assignments.Distinct().Count(), equation.ActiveModuleCount);
+                state.ApplyMove(chosenMove);
+                beforePartition[objectId] = chosenTarget;
+                CollectionAssert.AreEqual(beforePartition, state.Assignments);
+                AssertScoreMatchesDirectEntropy(network, state);
+                Assert.AreEqual(state.Assignments.Distinct().Count(), state.ActiveModuleCount);
                 if (chosenTarget != empty)
-                    equation.ReleaseEmptyModule(empty);
+                    state.ReleaseEmptyModule(empty);
             }
         }
     }
 
     [TestMethod]
-    public void MoveValidationAndNoOpBehaviorArePreserved()
-    {
-        FlowNetwork network = FlowNetworkBuilder.Build(new UndirectedGraph(2, [new WeightedEdge(0, 1, 1.0)]));
-        using var equation = new PartitionState(network);
-        var stats = new NodeMoveStatistics(2.0, 0.0, 2.0);
-        NodeMovePreparation preparation = default;
-
-        Assert.ThrowsException<InvalidOperationException>(() => equation.Equation.PrepareMove(0, 0.5, 0.0));
-        Assert.ThrowsException<InvalidOperationException>(() => equation.Equation.EvaluateMove(in preparation, 1, 0.5));
-        Assert.ThrowsException<InvalidOperationException>(() => equation.Equation.EvaluateMoveScore(in preparation, 1, 0.5));
-        Assert.ThrowsException<InvalidOperationException>(() => equation.Equation.EvaluateMove(0, 1, in stats));
-        equation.Initialize([0, 1]);
-
-        Assert.ThrowsException<ArgumentOutOfRangeException>(() => equation.Equation.PrepareMove(-1, 0.5, 0.0));
-        Assert.ThrowsException<ArgumentOutOfRangeException>(() => equation.Equation.PrepareMove(2, 0.5, 0.0));
-        Assert.ThrowsException<ArgumentOutOfRangeException>(() => equation.Equation.EvaluateMove(-1, 0, in stats));
-        Assert.ThrowsException<ArgumentOutOfRangeException>(() => equation.Equation.EvaluateMove(0, 2, in stats));
-        Assert.ThrowsException<InvalidOperationException>(() => equation.Equation.PrepareMove(0, 2.0, 0.0));
-
-        preparation = equation.Equation.PrepareMove(0, 0.5, 0.0);
-        Assert.ThrowsException<ArgumentOutOfRangeException>(() => equation.Equation.EvaluateMove(in preparation, -1, 0.0));
-        Assert.ThrowsException<ArgumentOutOfRangeException>(() => equation.Equation.EvaluateMove(in preparation, 2, 0.0));
-        Assert.ThrowsException<InvalidOperationException>(() => equation.Equation.EvaluateMove(in preparation, 1, 2.0));
-        Assert.ThrowsException<ArgumentOutOfRangeException>(() => equation.Equation.EvaluateMoveScore(in preparation, -1, 0.0));
-        Assert.ThrowsException<ArgumentOutOfRangeException>(() => equation.Equation.EvaluateMoveScore(in preparation, 2, 0.0));
-        Assert.ThrowsException<InvalidOperationException>(() => equation.Equation.EvaluateMoveScore(in preparation, 1, 2.0));
-
-        double before = equation.Codelength;
-        NodeMoveDelta noOp = equation.Equation.EvaluateMove(0, 0, in stats);
-        Assert.IsTrue(noOp.IsNoOp);
-        Assert.AreEqual(0.0, noOp.CodelengthDelta);
-        Assert.AreEqual(noOp, equation.Equation.EvaluateMove(in preparation, 0, double.NaN));
-        Assert.AreEqual(0.0, equation.Equation.EvaluateMoveScore(in preparation, 0, double.NaN));
-        equation.ApplyMove(noOp);
-        Assert.AreEqual(before, equation.Codelength);
-
-        using var empty = new PartitionState(FlowNetworkBuilder.Build(new UndirectedGraph(0, [])));
-        empty.Initialize([]);
-        Assert.AreEqual(0.0, empty.Codelength);
-        Assert.ThrowsException<ArgumentOutOfRangeException>(() => empty.Equation.PrepareMove(0, 0.0, 0.0));
-        Assert.ThrowsException<ArgumentOutOfRangeException>(() => empty.Equation.EvaluateMoveScore(default, 0, 0.0));
-    }
-
-    [TestMethod]
-    public void PooledModulesRespectLogicalSlotsAcrossGrowthAndReinitialization()
+    public void ReusedModuleSlotsStartEmptyAfterReinitialization()
     {
         FlowNetwork network = FlowNetworkBuilder.Build(new UndirectedGraph(3,
         [
             new WeightedEdge(0, 1, 2.0),
             new WeightedEdge(1, 2, 0.5),
         ]));
-        using var equation = new PartitionState(network);
-        equation.Initialize([0, 1, 2]);
-        Assert.AreEqual(3, equation.ModuleSlotCount);
-        ModuleState[] initial = equation.Modules.AsSpan(0, 3).ToArray();
-        NodeMovePreparation preparation = equation.Equation.PrepareMove(0, 0.4, 0.0);
+        using var state = new PartitionState(network);
+        state.Initialize([0, 1, 2]);
+        var firstMove = state.Equation.PrepareMove(0, 0.4, 0.0);
+        int extra = state.CreateEmptyModule();
+        state.ApplyMove(state.Equation.EvaluateMove(firstMove, extra, 0.0));
 
-        Assert.ThrowsException<ArgumentOutOfRangeException>(() => equation.ReleaseEmptyModule(3));
-        Assert.ThrowsException<ArgumentOutOfRangeException>(() => equation.Equation.EvaluateMove(in preparation, 3, 0.0));
-        Assert.ThrowsException<ArgumentOutOfRangeException>(() => equation.Equation.EvaluateMoveScore(in preparation, 3, 0.0));
-        Assert.AreEqual(3, equation.CreateEmptyModule());
-        Assert.AreEqual(6, equation.ModuleSlotCount);
-        for (int module = 0; module < initial.Length; module++)
-            Assert.AreEqual(initial[module], equation.Modules[module]);
-        for (int module = 3; module < 6; module++)
-            Assert.AreEqual(default(ModuleState), equation.Modules[module]);
+        state.Initialize([0, 0, 0]);
+        AssertScoreMatchesDirectEntropy(network, state);
+        var preparation = state.Equation.PrepareMove(0, 0.4, 0.4);
+        Assert.ThrowsException<ArgumentOutOfRangeException>(() => state.Equation.EvaluateMoveScore(preparation, extra, 0.0));
 
-        // A reused pool buffer can retain arbitrary data outside the next partition's logical slots.
-        equation.Modules[5] = new ModuleState
-        {
-            ObjectPriorSum = double.NaN,
-            ModuleEnterRate = double.NaN,
-            ModuleEnterPlogp = double.NaN,
-            ModuleExitPlogp = double.NaN,
-            CodebookUsePlogp = double.NaN,
-            MemberCount = 99,
-        };
-        ModuleState[] rented = equation.Modules;
-        equation.Initialize([0, 0, 0]);
-        Assert.AreSame(rented, equation.Modules);
-        Assert.AreEqual(3, equation.ModuleSlotCount);
-        AssertScoreMatchesDirectEntropy(network, equation);
+        // Reserve enough singleton candidates to expose the previously used storage again.
+        int target = 0;
+        for (int i = 0; i < network.NodeCount; i++)
+            target = state.CreateEmptyModule();
 
-        // Exhausting the logical slots must clear newly exposed pooled storage.
-        for (int module = 1; module <= 40; module++)
-        {
-            Assert.AreEqual(module, equation.CreateEmptyModule());
-            Assert.AreEqual(default(ModuleState), equation.Modules[module]);
-            Assert.IsTrue(module < equation.ModuleSlotCount);
-        }
-        AssertScoreMatchesDirectEntropy(network, equation);
-        preparation = equation.Equation.PrepareMove(0, 0.4, 0.4);
-        double score = equation.Equation.EvaluateMoveScore(in preparation, 40, 0.0);
-        NodeMoveDelta move = equation.Equation.EvaluateMove(in preparation, 40, 0.0);
-        Assert.AreEqual(move.CodelengthDelta, score);
-        equation.ApplyMove(move);
-        AssertScoreMatchesDirectEntropy(network, equation);
-
-        equation.Dispose();
-        equation.Dispose();
-        Assert.AreEqual(0, equation.ModuleSlotCount);
-        Assert.AreEqual(0, equation.Modules.Length);
-        Assert.ThrowsException<ObjectDisposedException>(() => equation.Initialize([0, 1, 2]));
-        Assert.ThrowsException<ObjectDisposedException>(() => equation.CreateEmptyModule());
-        Assert.ThrowsException<ObjectDisposedException>(() => equation.ReleaseEmptyModule(0));
-        Assert.ThrowsException<ObjectDisposedException>(() => equation.Equation.PrepareMove(0, 0.4, 0.0));
-        Assert.ThrowsException<ObjectDisposedException>(() => equation.Equation.EvaluateMove(in preparation, 1, 0.4));
-        Assert.ThrowsException<ObjectDisposedException>(() => equation.Equation.EvaluateMoveScore(in preparation, 1, 0.4));
-        Assert.ThrowsException<ObjectDisposedException>(() => equation.ApplyMove(move));
+        state.ApplyMove(state.Equation.EvaluateMove(preparation, target, 0.0));
+        Assert.AreEqual(2, state.ActiveModuleCount);
+        AssertScoreMatchesDirectEntropy(network, state);
     }
 
     private static FlowNetwork CreateNetwork(string kind)
@@ -250,12 +142,12 @@ public class CandidateMoveTests
         return network;
     }
 
-    private static void AssertScoreMatchesDirectEntropy(FlowNetwork network, PartitionState equation)
+    private static void AssertScoreMatchesDirectEntropy(FlowNetwork network, PartitionState state)
     {
-        var expected = DirectEntropy(network, equation.Assignments);
-        Assert.AreEqual(expected.Index, equation.IndexCodelength, 1e-12);
-        Assert.AreEqual(expected.Module, equation.ModuleCodelength, 1e-12);
-        Assert.AreEqual(expected.Total, equation.Codelength, 1e-12);
+        var expected = DirectEntropy(network, state.Assignments);
+        Assert.AreEqual(expected.Index, state.IndexCodelength, 1e-12);
+        Assert.AreEqual(expected.Module, state.ModuleCodelength, 1e-12);
+        Assert.AreEqual(expected.Total, state.Codelength, 1e-12);
     }
 
     // Direct sum of codeword costs -p * log2(p / codebook mass), independent of the

@@ -19,15 +19,28 @@ public sealed class Clusterer
     /// <summary>Clusters the input rows and labels communities smaller than MinPoints as noise.</summary>
     public RaCoNNResult Cluster(double[][] data)
     {
-        var (graph, selected) = BuildGraph(data);
-        var labels = optimizer.Optimize(graph).GetCoarsestAssignments();
-        return new RaCoNNResult(ClusterFilter.Apply(labels, parameters.MinPoints), selected);
+        var search = new NeighborSearch(data);
+        var labels = new int[search.Count];
+        var selected = Cluster(search, labels);
+        return new RaCoNNResult(labels, selected);
     }
 
-    internal (UndirectedGraph Graph, (int K, int T) Parameters) BuildGraph(double[][] data)
+    internal (int K, int T) Cluster(NeighborSearch search, Span<int> labels)
     {
-        ArgumentNullException.ThrowIfNull(data);
-        var search = new NeighborSearch(data);
+        if (labels.Length != search.Count)
+            throw new ArgumentException("Expected one assignment per data row.", nameof(labels));
+
+        var (graph, selected) = BuildGraph(search);
+        optimizer.Optimize(graph).CopyCoarsestAssignmentsTo(labels);
+        ClusterFilter.Apply(labels, parameters.MinPoints);
+        return selected;
+    }
+
+    internal (UndirectedGraph Graph, (int K, int T) Parameters) BuildGraph(double[][] data) =>
+        BuildGraph(new NeighborSearch(data));
+
+    private (UndirectedGraph Graph, (int K, int T) Parameters) BuildGraph(NeighborSearch search)
+    {
         var neighbors = parameters.Neighbors;
         var automatic = neighbors.AutomaticSelection;
         var ranks = new NeighborRanks(search, automatic?.GetSearchSize(search.Count) ?? neighbors.FixedPair.K);
@@ -39,8 +52,11 @@ public sealed class Clusterer
     /// Compares undirected kNN, mutual kNN, and rank-consistent edge counts using one neighbor search.
     /// Equal reference labels count as intra-cluster edges, and edge weights are ignored.
     /// </summary>
-    public static GraphEdgeComparison CompareGraphEdges(double[][] data, int k, int[] labels, int threshold = 2) =>
-        GraphDiagnostics.CompareEdges(data, k, labels, threshold);
+    public static GraphEdgeComparison CompareGraphEdges(double[][] data, int k, int[] labels, int threshold = 2)
+    {
+        ArgumentNullException.ThrowIfNull(labels);
+        return GraphDiagnostics.CompareEdges(new NeighborSearch(data), k, labels, threshold);
+    }
 
     /// <summary>
     /// Counts rank differences over reciprocal k-nearest-neighbor pairs. Optional labels split the counts
@@ -48,5 +64,5 @@ public sealed class Clusterer
     /// </summary>
     public static RankDifferenceStatistics GetRankDifferenceStatistics(
         double[][] data, int k, int[]? labels = null, int? threshold = null) =>
-        GraphDiagnostics.CountRankDifferences(data, k, labels, threshold);
+        GraphDiagnostics.CountRankDifferences(new NeighborSearch(data), k, labels, threshold);
 }

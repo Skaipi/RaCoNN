@@ -12,7 +12,7 @@ internal sealed class NeighborRanks
     internal NeighborRanks(NeighborSearch search, int size)
     {
         NodeCount = search.Count;
-        Size = Math.Clamp(NodeCount - 1, 0, size);
+        Size = search.EffectiveSize(size);
         neighbors = Size == 0 ? [] : search.FindNeighbors(Size);
         ranks = new Dictionary<int, int>[neighbors.Length];
         for (int u = 0; u < neighbors.Length; u++)

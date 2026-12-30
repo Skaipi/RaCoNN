@@ -1,5 +1,6 @@
 <Solution>
-  <Project Path="bindings/NativeRaCoNN/NativeRaCoNN.csproj" />
+  <Project Path="bindings/managed/RaCoNN.Python.csproj" />
+  <Project Path="bindings/native/NativeRaCoNN.csproj" />
   <Project Path="MapMinimizer/MapMinimizer.csproj" />
   <Project Path="MapMinimizer.Tests/MapMinimizer.Tests.csproj" />
   <Project Path="RaCoNN/RaCoNN.csproj" />

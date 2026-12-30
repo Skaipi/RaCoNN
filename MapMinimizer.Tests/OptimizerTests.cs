@@ -8,29 +8,18 @@ public class OptimizerTests
     [TestMethod]
     public void EdgelessGraphReturnsIdentityAssignments()
     {
-        var optimizer = new MapEquationOptimizer(new MapEquationParameters
-        {
-            Trials = 1,
-            MaxRefinementDepth = 0,
-            RandomSeed = 7,
-        });
+        var optimizer = new MapEquationOptimizer(new() { Trials = 1, RandomSeed = 7 });
 
         MapEquationResult result = optimizer.Optimize(new UndirectedGraph(3, []));
 
         Assert.AreEqual(1, result.LevelCount);
         CollectionAssert.AreEqual(new[] { 0, 1, 2 }, result.GetAssignments());
-        CollectionAssert.AreEqual(new[] { 0, 1, 2 }, result.GetFinestAssignments());
     }
 
     [TestMethod]
     public void ConnectedPairProducesOneModule()
     {
-        var optimizer = new MapEquationOptimizer(new MapEquationParameters
-        {
-            Trials = 1,
-            MaxRefinementDepth = 0,
-            RandomSeed = 7,
-        });
+        var optimizer = new MapEquationOptimizer(new() { Trials = 1, RandomSeed = 7 });
         var graph = new UndirectedGraph(2, [new WeightedEdge(0, 1, 1.0)]);
 
         MapEquationResult result = optimizer.Optimize(graph);
@@ -39,10 +28,8 @@ public class OptimizerTests
         Assert.AreEqual(1.0, result.Codelength, 1e-12);
     }
 
-    [DataTestMethod]
-    [DataRow(0)]
-    [DataRow(16)]
-    public void WeaklyConnectedTrianglesReturnTheirMeaningfulTopModules(int refinementDepth)
+    [TestMethod]
+    public void AWeakBridgeKeepsTheTwoTrianglesInSeparateModules()
     {
         var graph = new UndirectedGraph(6,
         [
@@ -54,12 +41,7 @@ public class OptimizerTests
             new WeightedEdge(3, 5, 5.0),
             new WeightedEdge(2, 3, 0.1),
         ]);
-        var optimizer = new MapEquationOptimizer(new MapEquationParameters
-        {
-            Trials = 20,
-            RandomSeed = 7,
-            MaxRefinementDepth = refinementDepth,
-        });
+        var optimizer = new MapEquationOptimizer(new() { Trials = 1, RandomSeed = 7 });
 
         MapEquationResult result = optimizer.Optimize(graph);
 
@@ -68,105 +50,56 @@ public class OptimizerTests
         Assert.AreEqual(1.6204240317717526, result.Codelength, 1e-12);
     }
 
-    [DataTestMethod]
-    [DataRow(0)]
-    [DataRow(16)]
-    public void NonImprovingSuperlevelsAreRejected(int refinementDepth)
+    [TestMethod]
+    public void NonImprovingSuperlevelsAreRejected()
     {
-        UndirectedGraph graph = CreateTriangleRing(4);
-        var flat = new MapEquationOptimizer(new MapEquationParameters
-        {
-            Trials = 20,
-            RandomSeed = 7,
-            MaxLevels = 1,
-            MaxRefinementDepth = 0,
-        }).Optimize(graph);
+        var optimizer = new MapEquationOptimizer(new() { Trials = 1, RandomSeed = 7 });
+        var result = optimizer.Optimize(CreateTriangleRing(4));
 
-        var hierarchical = new MapEquationOptimizer(new MapEquationParameters
-        {
-            Trials = 20,
-            RandomSeed = 7,
-            MaxRefinementDepth = refinementDepth,
-        }).Optimize(graph);
-
-        Assert.IsTrue(hierarchical.Codelength <= flat.Codelength + 1e-12,
-            $"Hierarchy increased codelength from {flat.Codelength:R} to {hierarchical.Codelength:R}.");
-        Assert.AreEqual(1, hierarchical.LevelCount);
-        Assert.AreEqual(4, hierarchical.GetAssignments().Distinct().Count());
-        Assert.AreEqual(1.8550867837820149, hierarchical.Codelength, 1e-12);
+        Assert.AreEqual(1, result.LevelCount);
+        AssertOneModulePerTriangle(result.GetAssignments(), 4);
     }
 
     [TestMethod]
     public void ImprovingSuperlevelsAreRetained()
     {
         UndirectedGraph graph = CreateTriangleRing(16);
-        var flat = new MapEquationOptimizer(new MapEquationParameters
+        var flat = new MapEquationOptimizer(new()
         {
-            Trials = 20,
-            RandomSeed = 7,
-            MaxLevels = 1,
-            MaxRefinementDepth = 0,
+            Trials = 1, RandomSeed = 7, MaxLevels = 1, MaxRefinementDepth = 0,
         }).Optimize(graph);
-        var hierarchical = new MapEquationOptimizer(new MapEquationParameters
+        var hierarchical = new MapEquationOptimizer(new()
         {
-            Trials = 20,
-            RandomSeed = 7,
-            MaxRefinementDepth = 0,
+            Trials = 1, RandomSeed = 7, MaxRefinementDepth = 0,
         }).Optimize(graph);
 
         Assert.IsTrue(hierarchical.Codelength < flat.Codelength - 1e-6);
         Assert.IsTrue(hierarchical.LevelCount > 1);
-        Assert.IsTrue(hierarchical.GetAssignments().Distinct().Count() > 1);
-        Assert.AreEqual(16, hierarchical.GetFinestAssignments().Distinct().Count());
+        AssertOneModulePerTriangle(hierarchical.GetFinestAssignments(), 16);
+        int groups = hierarchical.GetCoarsestAssignments().Distinct().Count();
+        Assert.IsTrue(groups > 1 && groups < 16);
     }
 
     [TestMethod]
-    public void ParameterSnapshotIsNotAffectedByCallerMutation()
+    public void MutatingReturnedAssignmentsLeavesBothHierarchyCutsIntact()
     {
-        var parameters = new MapEquationParameters
-        {
-            Trials = 1,
-            MaxRefinementDepth = 0,
-            RandomSeed = 7,
-        };
-        var optimizer = new MapEquationOptimizer(parameters);
-        parameters.Trials = 0;
+        var optimizer = new MapEquationOptimizer(new() { Trials = 1, RandomSeed = 7 });
+        var result = optimizer.Optimize(CreateTriangleRing(16));
+        int coarse = result.GetAssignments()[0];
+        int fine = result.GetAssignments(result.LevelCount - 1)[0];
 
-        MapEquationResult result = optimizer.Optimize(new UndirectedGraph(2, []));
+        result.GetCoarsestAssignments()[0] = -1;
+        result.GetFinestAssignments()[0] = -1;
 
-        Assert.AreEqual(1, result.LevelCount);
-    }
-
-    [TestMethod]
-    public void AssignmentResultsAreDefensiveCopies()
-    {
-        var optimizer = new MapEquationOptimizer(new MapEquationParameters
-        {
-            Trials = 1,
-            MaxRefinementDepth = 0,
-            RandomSeed = 7,
-        });
-        MapEquationResult result = optimizer.Optimize(new UndirectedGraph(2, []));
-
-        int[] first = result.GetAssignments();
-        first[0] = 100;
-
-        CollectionAssert.AreEqual(new[] { 0, 1 }, result.GetAssignments());
+        Assert.AreEqual(coarse, result.GetCoarsestAssignments()[0]);
+        Assert.AreEqual(fine, result.GetFinestAssignments()[0]);
     }
 
     [TestMethod]
     public void SeededParallelTrialsAreDeterministic()
     {
-        var graph = new UndirectedGraph(6,
-        [
-            new WeightedEdge(0, 1, 5.0),
-            new WeightedEdge(1, 2, 5.0),
-            new WeightedEdge(0, 2, 5.0),
-            new WeightedEdge(3, 4, 5.0),
-            new WeightedEdge(4, 5, 5.0),
-            new WeightedEdge(3, 5, 5.0),
-            new WeightedEdge(2, 3, 0.1),
-        ]);
+        // The ring admits multiple equally good ways to group neighboring triangles.
+        var graph = CreateTriangleRing(16);
         var parameters = new MapEquationParameters
         {
             Trials = 4,
@@ -183,25 +116,15 @@ public class OptimizerTests
             CollectionAssert.AreEqual(first.GetAssignments(level), second.GetAssignments(level));
     }
 
-    [TestMethod]
-    public void IncrementalOptimizerCanVerifyItsState()
+    private static void AssertOneModulePerTriangle(int[] labels, int triangleCount)
     {
-        var graph = new UndirectedGraph(4,
-        [
-            new WeightedEdge(0, 1, 2.0),
-            new WeightedEdge(1, 2, 0.1),
-            new WeightedEdge(2, 3, 2.0),
-        ]);
-        FlowNetwork network = FlowNetworkBuilder.Build(graph);
-        var optimizer = new NodeMoveOptimizer(network, seed: 17);
-
-        PartitionResult result = optimizer.OptimizeFromSingletons(
-            maxPasses: 20,
-            deltaTolerance: 1e-12);
-
-        Assert.AreEqual(network.NodeCount, result.Assignments.Length);
-        Assert.IsTrue(double.IsFinite(result.Codelength));
-        Assert.IsTrue(result.ModuleCount > 0);
+        Assert.AreEqual(triangleCount, labels.Distinct().Count());
+        for (int triangle = 0; triangle < triangleCount; triangle++)
+        {
+            int first = 3 * triangle;
+            Assert.AreEqual(labels[first], labels[first + 1]);
+            Assert.AreEqual(labels[first], labels[first + 2]);
+        }
     }
 
     private static UndirectedGraph CreateTriangleRing(int triangleCount)

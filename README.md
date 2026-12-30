@@ -29,6 +29,11 @@ int[] manualLabels = manual.Cluster(data).Labels;
 
 ## Python
 
+The wheel requires 64-bit CPython 3.11 or later and NumPy 1.26 or later.
+```
+pip install raconn
+```
+
 ```python
 import numpy as np
 from raconn import RaCoNN

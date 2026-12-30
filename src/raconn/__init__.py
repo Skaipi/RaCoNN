@@ -1,3 +1,5 @@
+"""Rank-consistent nearest neighbor clustering and graph diagnostics."""
+
 from .bindings import (
     RaCoNN,
     ClusterEdgeCounts,

@@ -1,4 +1,0 @@
-recursive-include bindings/artifacts/native *NativeRaCoNN.*
-include README.md
-
-global-exclude *.pdb *.xml *.dbg
